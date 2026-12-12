@@ -2,93 +2,247 @@
   "entities": {
     "User": {
       "title": "User",
-      "description": "User profile",
+      "description": "Registered student or administrator profile with placement progress statistics.",
       "type": "object",
       "properties": {
-        "uid": { "type": "string" },
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "role": { "type": "string", "enum": ["student", "mentor", "recruiter", "admin"] },
-        "displayName": { "type": "string" },
-        "email": { "type": "string" },
-        "photoUrl": { "type": "string" },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "photoUrl": { "type": "string", "maxLength": 1000 },
+        "stats": { "type": "object" },
+        "topicMastery": { "type": "object" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["uid", "role", "email"]
+      "required": ["uid", "role", "displayName", "email"]
     },
-    "TechnicalAptitude": {
-      "title": "Technical Aptitude Question",
-      "description": "Global technical aptitude MCQs",
+    "MasteryAnalytics": {
+      "title": "MasteryAnalytics",
+      "description": "Per-topic mastery scores for a student.",
       "type": "object",
       "properties": {
-        "question": { "type": "string" },
-        "options": { "type": "array", "items": { "type": "string" } },
-        "correctAnswer": { "type": "string" },
-        "explanation": { "type": "string" },
-        "difficulty": { "type": "string" },
-        "topic": { "type": "string" }
+        "Arrays": { "type": "number" },
+        "Strings": { "type": "number" },
+        "Dynamic Programming": { "type": "number" },
+        "Trees": { "type": "number" },
+        "Graphs": { "type": "number" },
+        "Binary Search": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       }
     },
-    "AptitudeAttempt": {
-      "title": "Aptitude Quiz Attempt",
-      "description": "Student's attempt at a technical aptitude quiz",
+    "SolvedProblem": {
+      "title": "SolvedProblem",
+      "description": "Record of a DSA problem solved by a student.",
       "type": "object",
       "properties": {
-        "userId": { "type": "string" },
-        "date": { "type": "string", "format": "date-time" },
+        "problemId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 200 },
+        "topic": { "type": "string", "maxLength": 100 },
+        "difficulty": { "type": "string", "enum": ["Easy", "Medium", "Hard"] },
+        "solvedAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "Submission": {
+      "title": "Submission",
+      "description": "Code submission saved under a student's profile.",
+      "type": "object",
+      "properties": {
+        "questionIndex": { "type": "number" },
+        "questionTopic": { "type": "string", "maxLength": 120 },
+        "language": { "type": "string", "maxLength": 40 },
+        "code": { "type": "string", "maxLength": 50000 },
+        "status": { "type": "string", "maxLength": 40 },
+        "runtime": { "type": "string", "maxLength": 40 },
+        "memory": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["language", "code", "status"]
+    },
+    "InterviewSession": {
+      "title": "InterviewSession",
+      "description": "AI mock interview transcript and evaluation under a student's profile.",
+      "type": "object",
+      "properties": {
+        "topic": { "type": "string", "maxLength": 200 },
+        "role": { "type": "string", "maxLength": 120 },
+        "score": { "type": "number" },
+        "transcript": { "type": "array" },
+        "evalResult": { "type": "object" },
+        "status": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "ResumeHistory": {
+      "title": "ResumeHistory",
+      "description": "ATS resume analysis history owned by a student.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "text": { "type": "string", "maxLength": 5000 },
+        "result": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "text", "result"]
+    },
+    "CompletedTest": {
+      "title": "CompletedTest",
+      "description": "Student's completed placement test submission and score.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "testId": { "type": "string", "maxLength": 128 },
+        "testTitle": { "type": "string", "maxLength": 200 },
         "score": { "type": "number" },
         "totalQuestions": { "type": "number" },
-        "percentage": { "type": "number" }
+        "percentage": { "type": "number" },
+        "answers": { "type": "object" },
+        "completedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["userId", "date", "score"]
+      "required": ["userId", "testId", "score"]
     },
-    "VsCodeQuestion": {
-      "title": "VS Code Question",
-      "description": "A saved coding question and its solution in the VS Code workspace",
+    "AptitudeAttempt": {
+      "title": "AptitudeAttempt",
+      "description": "Student's company aptitude quiz attempt.",
       "type": "object",
       "properties": {
-        "userId": { "type": "string" },
-        "title": { "type": "string" },
-        "question": { "type": "string" },
-        "language": { "type": "string" },
-        "difficulty": { "type": "string" },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "code": { "type": "string" },
-        "solution": {
-          "type": "object",
-          "properties": {
-            "explanation": { "type": "string" },
-            "algorithm": { "type": "string" },
-            "code": { "type": "string" },
-            "complexity": { "type": "string" },
-            "sampleInput": { "type": "string" },
-            "sampleOutput": { "type": "string" },
-            "edgeCases": { "type": "string" }
-          }
-        }
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "company": { "type": "string", "maxLength": 100 },
+        "score": { "type": "number" },
+        "total": { "type": "number" },
+        "timestamp": { "type": "string", "maxLength": 64 }
       },
-      "required": ["userId", "title", "question", "language", "createdAt"]
+      "required": ["userId", "score"]
+    },
+    "VsCodeQuestion": {
+      "title": "VsCodeQuestion",
+      "description": "Saved coding workspace problem and solution owned by a student.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 200 },
+        "question": { "type": "string", "maxLength": 20000 },
+        "language": { "type": "string", "maxLength": 40 },
+        "difficulty": { "type": "string", "enum": ["Easy", "Medium", "Hard", "Unknown"] },
+        "code": { "type": "string", "maxLength": 50000 },
+        "isPinned": { "type": "boolean" },
+        "isFavorite": { "type": "boolean" },
+        "solution": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "question", "language"]
+    },
+    "ReleasedTest": {
+      "title": "ReleasedTest",
+      "description": "Admin-published placement test paper.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 200 },
+        "active": { "type": "boolean" },
+        "duration": { "type": "number" },
+        "questions": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "active"]
+    },
+    "CompanyPrep": {
+      "title": "CompanyPrep",
+      "description": "Company-specific DSA and aptitude preparation bank.",
+      "type": "object",
+      "properties": {
+        "company": { "type": "string", "maxLength": 100 },
+        "dsa": { "type": "array" },
+        "aptitude": { "type": "array" }
+      }
+    },
+    "TechnicalAptitude": {
+      "title": "TechnicalAptitude",
+      "description": "Technical aptitude MCQ question bank entry.",
+      "type": "object",
+      "properties": {
+        "company": { "type": "string", "maxLength": 100 },
+        "question": { "type": "string", "maxLength": 5000 },
+        "options": { "type": "array" },
+        "answer": { "type": "string", "maxLength": 1000 }
+      }
+    },
+    "QuestionBanks": {
+      "title": "QuestionBanks",
+      "description": "Global categorized DSA and placement question banks.",
+      "type": "object",
+      "properties": {
+        "dsa coding": { "type": "array" },
+        "leetcode questions": { "type": "array" }
+      }
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Trusted administrator membership document keyed by Firebase UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 254 }
+      },
+      "required": ["uid"]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/User" },
-      "description": "User profiles"
+      "description": "User profiles containing PII and placement stats, readable/writable only by the owner or an admin."
     },
-    "/company_prep/{companyId}": {
-      "schema": { "$ref": "#/entities/CompanyPrep" },
-      "description": "Company-wise question banks"
+    "/users/{userId}/analytics/{docId}": {
+      "schema": { "$ref": "#/entities/MasteryAnalytics" },
+      "description": "Per-user topic mastery analytics subcollection."
     },
-    "/technical_aptitude/{questionId}": {
-      "schema": { "$ref": "#/entities/TechnicalAptitude" },
-      "description": "Global technical aptitude questions"
+    "/users/{userId}/solved_problems/{problemId}": {
+      "schema": { "$ref": "#/entities/SolvedProblem" },
+      "description": "Per-user solved DSA problems subcollection."
+    },
+    "/users/{userId}/submissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/Submission" },
+      "description": "Per-user coding submissions subcollection."
+    },
+    "/users/{userId}/interviews/{interviewId}": {
+      "schema": { "$ref": "#/entities/InterviewSession" },
+      "description": "Per-user AI mock interview sessions subcollection."
+    },
+    "/resume_history/{resumeId}": {
+      "schema": { "$ref": "#/entities/ResumeHistory" },
+      "description": "User-owned ATS resume analysis records."
+    },
+    "/completed_tests/{attemptId}": {
+      "schema": { "$ref": "#/entities/CompletedTest" },
+      "description": "User-owned completed placement test attempts."
     },
     "/aptitude_attempts/{attemptId}": {
       "schema": { "$ref": "#/entities/AptitudeAttempt" },
-      "description": "Student aptitude quiz attempts"
+      "description": "User-owned company aptitude quiz attempts."
     },
     "/vscode_questions/{questionId}": {
       "schema": { "$ref": "#/entities/VsCodeQuestion" },
-      "description": "Saved coding questions for VS Code workspace"
+      "description": "User-owned saved VS Code workspace questions and solutions."
+    },
+    "/released_tests/{testId}": {
+      "schema": { "$ref": "#/entities/ReleasedTest" },
+      "description": "Admin-published placement tests readable by authenticated users."
+    },
+    "/company_prep/{companyId}": {
+      "schema": { "$ref": "#/entities/CompanyPrep" },
+      "description": "Company-specific prep material readable by authenticated users and managed by admins."
+    },
+    "/technical_aptitude/{questionId}": {
+      "schema": { "$ref": "#/entities/TechnicalAptitude" },
+      "description": "Technical aptitude MCQ bank readable by authenticated users and managed by admins."
+    },
+    "/system/{docId}": {
+      "schema": { "$ref": "#/entities/QuestionBanks" },
+      "description": "System question bank configuration readable by authenticated users and managed by admins."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Trusted administrator lookup table writable only by existing verified admins."
     }
   }
 }

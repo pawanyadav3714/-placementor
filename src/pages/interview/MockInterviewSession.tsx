@@ -21,8 +21,7 @@ import {
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { useAuth } from "../../contexts/AuthContext";
-import { doc, setDoc, serverTimestamp, getDoc } from "firebase/firestore";
-import { db } from "../../lib/firebase";
+import { db, doc, setDoc, serverTimestamp, getDoc } from "../../lib/firebase";
 import { useNavigate, useLocation } from "react-router-dom";
 import { safeStringify } from "../../utils/safeStringify";
 

@@ -14,15 +14,15 @@ import {
   AlertCircle,
 } from "lucide-react";
 import { motion } from "framer-motion";
-import { db } from "../../lib/firebase";
 import {
+  db,
   collection,
   onSnapshot,
   query,
   where,
   addDoc,
   serverTimestamp,
-} from "firebase/firestore";
+} from "../../lib/firebase";
 import { useAuth } from "../../contexts/AuthContext";
 import ReactMarkdown from "react-markdown";
 

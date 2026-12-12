@@ -1,8 +1,8 @@
 import { useState, useEffect } from "react";
 import AppLayout from "../../components/AppLayout";
 import { useAuth } from "../../contexts/AuthContext";
-import { db } from "../../lib/firebase";
 import {
+  db,
   collection,
   query,
   orderBy,
@@ -10,7 +10,7 @@ import {
   doc,
   deleteDoc,
   updateDoc,
-} from "firebase/firestore";
+} from "../../lib/firebase";
 import {
   Calendar,
   Clock,

@@ -1,8 +1,14 @@
 import { useState, FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { auth, db } from '../../lib/firebase';
-import { createUserWithEmailAndPassword } from 'firebase/auth';
-import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
+import {
+  auth,
+  db,
+  doc,
+  setDoc,
+  serverTimestamp,
+  createUserWithEmailAndPassword,
+  updateProfile,
+} from '../../lib/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import FloatingInput from '../../components/FloatingInput';
 import { User, Mail, Lock, Github } from 'lucide-react';
@@ -25,21 +31,32 @@ export default function Register() {
     setError('');
     setLoading(true);
     try {
-      const userCred = await createUserWithEmailAndPassword(auth, email, password);
-      // create default student profile
-      await setDoc(doc(db, 'users', userCred.user.uid), {
-        uid: userCred.user.uid,
+      const fullName = `${firstName} ${lastName}`.trim();
+      const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+      if (fullName) {
+        await updateProfile(cred.user, { displayName: fullName });
+      }
+      await setDoc(doc(db, 'users', cred.user.uid), {
+        uid: cred.user.uid,
         role: 'student',
-        displayName: `${firstName} ${lastName}`.trim(),
-        email: email,
-        photoUrl: '',
+        displayName: fullName || email.trim().split('@')[0],
+        email: email.trim(),
+        photoUrl: cred.user.photoURL || '',
         createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp()
+        updatedAt: serverTimestamp(),
       });
-      // Context will redirect or use Navigate
       navigate('/dashboard/student');
     } catch (err: any) {
-      setError(err.message || 'Failed to register');
+      const code = err?.code || '';
+      if (code === 'auth/email-already-in-use') {
+        setError('An account with this email already exists.');
+      } else if (code === 'auth/weak-password') {
+        setError('Password must be at least 6 characters.');
+      } else if (code === 'auth/operation-not-allowed') {
+        setError('Enable Email/Password sign-in in your Firebase Console Authentication settings.');
+      } else {
+        setError(err?.message || 'Failed to register');
+      }
     } finally {
       setLoading(false);
     }
@@ -53,7 +70,15 @@ export default function Register() {
       if (provider === 'github') await signInWithGithub();
       navigate('/dashboard/student');
     } catch (err: any) {
-      setError(err.message);
+      const code = err?.code || '';
+      if (code === 'auth/unauthorized-domain') {
+        setError(
+          `Add "${window.location.hostname}" to Authorized Domains in Firebase Console → Authentication → Settings.`
+        );
+      } else {
+        setError(err?.message || 'Social sign-in failed');
+      }
+    } finally {
       setLoading(false);
     }
   };

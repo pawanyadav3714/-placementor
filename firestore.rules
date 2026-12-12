@@ -1,8 +1,356 @@
 rules_version = '2';
+
 service cloud.firestore {
   match /databases/{database}/documents {
+    // Global default-deny safety net
     match /{document=**} {
-      allow read, write: if true;
+      allow read, write: if false;
+    }
+
+    // ---------- Global Security Helpers ----------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isBootstrappedAdmin() {
+      return isSignedIn()
+        && request.auth.token.email == 'pawanyadav3714@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin()
+        || (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isBoundedString(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isNonEmptyBoundedString(val, maxLen) {
+      return val is string && val.size() > 0 && val.size() <= maxLen;
+    }
+
+    // ---------- Entity Validation Blueprints ----------
+    function isValidUser(data, userId) {
+      return data.keys().hasOnly([
+          'uid', 'role', 'displayName', 'email', 'photoUrl',
+          'stats', 'topicMastery', 'createdAt', 'updatedAt'
+        ])
+        && data.uid is string && data.uid == userId
+        && data.role in ['student', 'mentor', 'recruiter', 'admin']
+        && isBoundedString(data.displayName, 120)
+        && isBoundedString(data.email, 254)
+        && (!('photoUrl' in data) || isBoundedString(data.photoUrl, 1000))
+        && (!('stats' in data) || data.stats is map)
+        && (!('topicMastery' in data) || data.topicMastery is map);
+    }
+
+    function isValidAnalytics(data) {
+      return data is map && data.keys().size() <= 50;
+    }
+
+    function isValidSolvedProblem(data) {
+      return data is map
+        && data.keys().size() <= 20
+        && (!('problemId' in data) || isBoundedString(data.problemId, 128))
+        && (!('title' in data) || isBoundedString(data.title, 200))
+        && (!('topic' in data) || isBoundedString(data.topic, 100));
+    }
+
+    function isValidSubmission(data) {
+      return data.keys().hasAll(['language', 'code', 'status'])
+        && data.keys().hasOnly([
+          'questionIndex', 'questionTopic', 'language', 'code',
+          'status', 'runtime', 'memory', 'createdAt'
+        ])
+        && isNonEmptyBoundedString(data.language, 40)
+        && isBoundedString(data.code, 50000)
+        && isNonEmptyBoundedString(data.status, 40)
+        && (!('questionTopic' in data) || isBoundedString(data.questionTopic, 120))
+        && (!('runtime' in data) || isBoundedString(data.runtime, 40))
+        && (!('memory' in data) || isBoundedString(data.memory, 40))
+        && (!('questionIndex' in data) || data.questionIndex is number);
+    }
+
+    function isValidInterview(data) {
+      return data is map
+        && data.keys().size() <= 25
+        && (!('topic' in data) || isBoundedString(data.topic, 200))
+        && (!('role' in data) || isBoundedString(data.role, 120))
+        && (!('status' in data) || isBoundedString(data.status, 40))
+        && (!('score' in data) || data.score is number)
+        && (!('transcript' in data) || (data.transcript is list && data.transcript.size() <= 200))
+        && (!('evalResult' in data) || data.evalResult is map);
+    }
+
+    function isValidResumeHistory(data) {
+      return data.keys().hasAll(['userId', 'text', 'result'])
+        && data.keys().hasOnly(['userId', 'text', 'result', 'createdAt'])
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && isBoundedString(data.text, 5000)
+        && data.result is map;
+    }
+
+    function isValidCompletedTest(data) {
+      return data.keys().hasAll(['userId', 'score'])
+        && data.keys().size() <= 20
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.score is number
+        && (!('testId' in data) || isBoundedString(data.testId, 128))
+        && (!('testTitle' in data) || isBoundedString(data.testTitle, 200));
+    }
+
+    function isValidAptitudeAttempt(data) {
+      return data.keys().hasAll(['userId', 'score'])
+        && data.keys().size() <= 20
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.score is number
+        && (!('company' in data) || isBoundedString(data.company, 100));
+    }
+
+    function isValidVsCodeQuestion(data) {
+      return data.keys().hasAll(['userId', 'title', 'question', 'language'])
+        && data.keys().hasOnly([
+          'userId', 'title', 'question', 'language', 'difficulty',
+          'code', 'isPinned', 'isFavorite', 'solution', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && isNonEmptyBoundedString(data.title, 200)
+        && isBoundedString(data.question, 20000)
+        && isNonEmptyBoundedString(data.language, 40)
+        && (!('difficulty' in data) || data.difficulty in ['Easy', 'Medium', 'Hard', 'Unknown'])
+        && (!('code' in data) || isBoundedString(data.code, 50000))
+        && (!('isPinned' in data) || data.isPinned is bool)
+        && (!('isFavorite' in data) || data.isFavorite is bool)
+        && (!('solution' in data) || data.solution is map);
+    }
+
+    function isValidReleasedTest(data) {
+      return data is map
+        && data.keys().hasAll(['title', 'active'])
+        && isNonEmptyBoundedString(data.title, 200)
+        && data.active is bool
+        && (!('questions' in data) || (data.questions is list && data.questions.size() <= 200));
+    }
+
+    function isValidCompanyPrep(data) {
+      return data is map
+        && (!('dsa' in data) || (data.dsa is list && data.dsa.size() <= 500))
+        && (!('aptitude' in data) || (data.aptitude is list && data.aptitude.size() <= 500));
+    }
+
+    function isValidTechnicalAptitude(data) {
+      return data is map
+        && data.keys().size() <= 25
+        && (!('company' in data) || isBoundedString(data.company, 100))
+        && (!('question' in data) || isBoundedString(data.question, 5000));
+    }
+
+    // ---------- Collection Rules ----------
+
+    // 1. Users (PII-isolated: owner or admin only)
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUser(incoming(), userId)
+        && incoming().keys().hasAll(['uid', 'role', 'displayName', 'email'])
+        && (incoming().role == 'student' || isAdmin());
+      allow update: if isSignedIn()
+        && isValidId(userId)
+        && isValidUser(incoming(), userId)
+        && incoming().uid == existing().uid
+        && (
+          isAdmin()
+          || (
+            isOwner(userId)
+            && incoming().role == existing().role
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'photoUrl', 'stats', 'topicMastery', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isAdmin() && isValidId(userId);
+
+      // User Subcollections
+      match /analytics/{docId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin());
+        allow list: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+        allow create, update: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(docId)
+          && (isOwner(userId) || isAdmin())
+          && isValidAnalytics(incoming());
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin());
+      }
+
+      match /solved_problems/{problemId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(problemId) && (isOwner(userId) || isAdmin());
+        allow list: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+        allow create, update: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(problemId)
+          && (isOwner(userId) || isAdmin())
+          && isValidSolvedProblem(incoming());
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(problemId) && (isOwner(userId) || isAdmin());
+      }
+
+      match /submissions/{submissionId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(submissionId) && (isOwner(userId) || isAdmin());
+        allow list: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+        allow create: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(submissionId)
+          && isOwner(userId)
+          && isValidSubmission(incoming());
+        allow update: if false;
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(submissionId) && (isOwner(userId) || isAdmin());
+      }
+
+      match /interviews/{interviewId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(interviewId) && (isOwner(userId) || isAdmin());
+        allow list: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+        allow create: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(interviewId)
+          && isOwner(userId)
+          && isValidInterview(incoming());
+        allow update: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(interviewId)
+          && isValidInterview(incoming())
+          && (
+            isAdmin()
+            || (
+              isOwner(userId)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'topic', 'role', 'score', 'transcript', 'evalResult', 'status', 'updatedAt'
+              ])
+            )
+          );
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(interviewId) && (isOwner(userId) || isAdmin());
+      }
+    }
+
+    // 2. Resume History (User-owned top-level collection)
+    match /resume_history/{resumeId} {
+      allow get: if isSignedIn() && isValidId(resumeId) && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && isValidId(resumeId) && isValidResumeHistory(incoming());
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidId(resumeId) && (existing().userId == request.auth.uid || isAdmin());
+    }
+
+    // 3. Completed Tests (User-owned top-level collection)
+    match /completed_tests/{attemptId} {
+      allow get: if isSignedIn() && isValidId(attemptId) && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && isValidId(attemptId) && isValidCompletedTest(incoming());
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(attemptId);
+    }
+
+    // 4. Aptitude Attempts (User-owned top-level collection)
+    match /aptitude_attempts/{attemptId} {
+      allow get: if isSignedIn() && isValidId(attemptId) && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && isValidId(attemptId) && isValidAptitudeAttempt(incoming());
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidId(attemptId) && (existing().userId == request.auth.uid || isAdmin());
+    }
+
+    // 5. VS Code Saved Questions (User-owned top-level collection)
+    match /vscode_questions/{questionId} {
+      allow get: if isSignedIn() && isValidId(questionId) && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && isValidId(questionId) && isValidVsCodeQuestion(incoming());
+      allow update: if isSignedIn()
+        && isValidId(questionId)
+        && isValidVsCodeQuestion(incoming())
+        && incoming().userId == existing().userId
+        && (
+          isAdmin()
+          || (
+            existing().userId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'question', 'language', 'difficulty', 'code',
+              'isPinned', 'isFavorite', 'solution', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isSignedIn() && isValidId(questionId) && (existing().userId == request.auth.uid || isAdmin());
+    }
+
+    // 6. Released Tests (Active tests readable by signed-in users; managed by admins)
+    match /released_tests/{testId} {
+      allow get: if isSignedIn() && isValidId(testId) && (existing().active == true || isAdmin());
+      allow list: if isSignedIn() && (existing().active == true || isAdmin());
+      allow create, update: if isAdmin() && isValidId(testId) && isValidReleasedTest(incoming());
+      allow delete: if isAdmin() && isValidId(testId);
+    }
+
+    // 7. Company Prep Bank (Shared non-PII curriculum; managed by admins)
+    match /company_prep/{companyId} {
+      allow get: if isSignedIn() && isValidId(companyId);
+      allow list: if isSignedIn() && existing() is map;
+      allow create, update: if isAdmin() && isValidId(companyId) && isValidCompanyPrep(incoming());
+      allow delete: if isAdmin() && isValidId(companyId);
+    }
+
+    // 8. Technical Aptitude Bank (Shared non-PII question bank; managed by admins)
+    match /technical_aptitude/{questionId} {
+      allow get: if isSignedIn() && isValidId(questionId);
+      allow list: if isSignedIn() && existing() is map;
+      allow create, update: if isAdmin() && isValidId(questionId) && isValidTechnicalAptitude(incoming());
+      allow delete: if isAdmin() && isValidId(questionId);
+    }
+
+    // 9. System Question Banks (Shared non-PII curriculum; managed by admins)
+    match /system/{docId} {
+      allow get: if isSignedIn() && isValidId(docId);
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && incoming() is map;
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    // 10. Admin Membership Registry (Admin-only)
+    match /admins/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(userId)
+        && incoming().keys().hasAll(['uid'])
+        && incoming().keys().hasOnly(['uid', 'email'])
+        && incoming().uid == userId;
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    // 11. Startup Connection Health Check (read-only)
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
     }
   }
 }

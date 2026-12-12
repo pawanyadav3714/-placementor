@@ -15,8 +15,7 @@ import {
   Zap,
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
-import { db } from "../../lib/firebase";
-import { doc, getDoc, onSnapshot, collection, query, where, getDocs, limit, orderBy } from "firebase/firestore";
+import { db, doc, getDoc, onSnapshot, collection, query, where, getDocs, limit, orderBy } from "../../lib/firebase";
 import AptitudeQuiz from "../../components/AptitudeQuiz";
 import DsaWorkspace from "./DsaWorkspace";
 import { useAuth } from "../../contexts/AuthContext";

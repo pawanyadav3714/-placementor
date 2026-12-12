@@ -39,8 +39,8 @@ import {
   Tooltip as RechartsTooltip,
   CartesianGrid,
 } from "recharts";
-import { db } from "../../lib/firebase";
 import {
+  db,
   collection,
   addDoc,
   getDocs,
@@ -50,7 +50,7 @@ import {
   serverTimestamp,
   deleteDoc,
   doc,
-} from "firebase/firestore";
+} from "../../lib/firebase";
 import { useAuth } from "../../contexts/AuthContext";
 
 function normalizeResumeText(rawText: string): string {

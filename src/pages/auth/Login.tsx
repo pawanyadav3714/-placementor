@@ -1,8 +1,7 @@
 import { useState, FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
-import { auth } from '../../lib/firebase';
-import { signInWithEmailAndPassword } from 'firebase/auth';
+import { auth, signInWithEmailAndPassword } from '../../lib/firebase';
 import { Shield, Mail, Lock, Github } from 'lucide-react';
 import FloatingInput from '../../components/FloatingInput';
 
@@ -21,14 +20,20 @@ export default function Login() {
     setError('');
     setLoading(true);
     try {
-      await signInWithEmailAndPassword(auth, email, password);
-      // user snapshot will trigger redirect from context or App
+      await signInWithEmailAndPassword(auth, email.trim(), password);
       navigate('/dashboard/student');
     } catch (err: any) {
-      if (err.code === 'auth/invalid-credential') {
+      const code = err?.code || '';
+      if (
+        code === 'auth/invalid-credential' ||
+        code === 'auth/wrong-password' ||
+        code === 'auth/user-not-found'
+      ) {
         setError('Email and password mismatched');
+      } else if (code === 'auth/operation-not-allowed') {
+        setError('Enable Email/Password sign-in in your Firebase Console Authentication settings.');
       } else {
-        setError(err.message || 'Failed to login');
+        setError(err?.message || 'Failed to login');
       }
     } finally {
       setLoading(false);
@@ -43,7 +48,17 @@ export default function Login() {
       if (provider === 'github') await signInWithGithub();
       navigate('/dashboard/student');
     } catch (err: any) {
-      setError(err.message);
+      const code = err?.code || '';
+      if (code === 'auth/unauthorized-domain') {
+        setError(
+          `Add "${window.location.hostname}" to Authorized Domains in Firebase Console → Authentication → Settings.`
+        );
+      } else if (code === 'auth/popup-closed-by-user') {
+        setError('Sign-in popup was closed before completing.');
+      } else {
+        setError(err?.message || 'Social sign-in failed');
+      }
+    } finally {
       setLoading(false);
     }
   };

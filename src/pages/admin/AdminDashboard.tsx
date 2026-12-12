@@ -4,8 +4,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { Users, FileText, CheckCircle, Database, LogOut, ShieldAlert } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
-import { db } from '../../lib/firebase';
-import { collection, getCountFromServer, getDoc, getDocs, doc } from 'firebase/firestore';
+import { db, collection, getCountFromServer, getDoc, getDocs, doc } from '../../lib/firebase';
 
 export default function AdminDashboard() {
   const { logout } = useAuth();

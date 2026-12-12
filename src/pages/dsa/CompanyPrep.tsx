@@ -3,8 +3,7 @@ import AppLayout from '../../components/AppLayout';
 import { motion } from 'framer-motion';
 import { ExternalLink, ArrowRight, Briefcase, Code, Brain } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { db } from '../../lib/firebase';
-import { collection, getDocs, query, where, doc, getDoc } from 'firebase/firestore';
+import { db, collection, getDocs, query, where, doc, getDoc } from '../../lib/firebase';
 
 export const companiesList = [
   {

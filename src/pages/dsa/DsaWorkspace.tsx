@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo, useRef } from "react";
 import AppLayout from "../../components/AppLayout";
+import "../../lib/monacoConfig";
 import Editor from "@monaco-editor/react";
 import {
   Panel,
@@ -46,8 +47,8 @@ import clsx from "clsx";
 import { useAuth } from "../../contexts/AuthContext";
 import { useLocation, useNavigate } from "react-router-dom";
 import { companiesList } from "./CompanyPrep";
-import { db } from "../../lib/firebase";
 import {
+  db,
   doc,
   onSnapshot,
   collection,
@@ -57,7 +58,7 @@ import {
   serverTimestamp,
   setDoc,
   getDoc,
-} from "firebase/firestore";
+} from "../../lib/firebase";
 import Markdown from "react-markdown";
 
 const boilerplates: Record<string, string> = {
@@ -930,7 +931,7 @@ export default function DsaWorkspace({
 
       const isSuccess = executedData.status?.id === 3;
 
-      // Save submission to firestore
+      // Save submission to Supabase
       await addDoc(collection(db, "users", user.uid, "submissions"), {
         questionIndex: currentQuestionIndex,
         questionTopic: currentQuestion ? currentQuestion.topic : "Array I",

@@ -7,8 +7,7 @@ import {
   Search, Filter, Sparkles, AlertTriangle, Cpu, Terminal, 
   FileText, Code2, HelpCircle, ChevronDown, ChevronUp, BookOpen, Clock, Tag
 } from 'lucide-react';
-import { db } from '../../lib/firebase';
-import { doc, setDoc, onSnapshot } from 'firebase/firestore';
+import { db, doc, setDoc, onSnapshot } from '../../lib/firebase';
 import { extractTextFromPDF, extractTextPagesFromPDF, extractImagesFromPDF } from '../../utils/pdfExtractor';
 import { safeStringify } from '../../utils/safeStringify';
 

@@ -1,42 +1,165 @@
 import express from "express";
 import path from "path";
 import fs from "fs";
+import { spawn, exec } from "child_process";
+import { promisify } from "util";
 import { createServer as createViteServer } from "vite";
 import { GoogleGenAI, Type, LiveServerMessage, Modality } from "@google/genai";
 import { WebSocketServer } from "ws";
 import dotenv from "dotenv";
 import { AIService } from "./AIService";
 import crypto from "crypto";
-import admin from "firebase-admin";
-import { getFirestore as getAdminFirestore } from "firebase-admin/firestore";
-const { initializeApp: initializeAdminApp, getApps: getAdminApps } = admin;
+import firebaseConfigFile from "./firebase-config.json";
 
 dotenv.config();
 
-// Determine production mode: either via NODE_ENV, file path, or absence of dev lifecycle
-const isProduction =
-  process.env.NODE_ENV === "production" ||
-  process.argv[1]?.includes("dist") ||
-  (typeof __filename !== "undefined" && __filename.includes("dist"));
+const FIREBASE_PROJECT_ID =
+  process.env.VITE_FIREBASE_PROJECT_ID || firebaseConfigFile.projectId;
+const FIREBASE_API_KEY =
+  process.env.VITE_FIREBASE_API_KEY || firebaseConfigFile.apiKey;
 
-if (isProduction) {
-  process.env.NODE_ENV = "production";
+if (!/^[a-z0-9-]+$/.test(FIREBASE_PROJECT_ID)) {
+  throw new Error("Invalid Firebase projectId configuration");
 }
 
-// Initialize Firebase Admin if not already initialized
-if (getAdminApps().length === 0) {
+console.log(`[Firebase Server] Initialized for project: ${FIREBASE_PROJECT_ID}`);
+
+function toFirestoreValue(val: any): any {
+  if (val === null || val === undefined) return { nullValue: null };
+  if (typeof val === "boolean") return { booleanValue: val };
+  if (typeof val === "number") {
+    return Number.isInteger(val) ? { integerValue: String(val) } : { doubleValue: val };
+  }
+  if (typeof val === "string") return { stringValue: val };
+  if (Array.isArray(val)) {
+    return { arrayValue: { values: val.map(toFirestoreValue) } };
+  }
+  if (typeof val === "object") {
+    const fields: Record<string, any> = {};
+    for (const [k, v] of Object.entries(val)) {
+      if (v !== undefined) fields[k] = toFirestoreValue(v);
+    }
+    return { mapValue: { fields } };
+  }
+  return { stringValue: String(val) };
+}
+
+function fromFirestoreValue(val: any): any {
+  if (!val || typeof val !== "object") return null;
+  if ("nullValue" in val) return null;
+  if ("booleanValue" in val) return Boolean(val.booleanValue);
+  if ("integerValue" in val) return Number(val.integerValue);
+  if ("doubleValue" in val) return Number(val.doubleValue);
+  if ("stringValue" in val) return val.stringValue;
+  if ("timestampValue" in val) return val.timestampValue;
+  if ("arrayValue" in val) {
+    return Array.isArray(val.arrayValue?.values)
+      ? val.arrayValue.values.map(fromFirestoreValue)
+      : [];
+  }
+  if ("mapValue" in val) {
+    const out: Record<string, any> = {};
+    const fields = val.mapValue?.fields || {};
+    for (const [k, v] of Object.entries(fields)) {
+      out[k] = fromFirestoreValue(v);
+    }
+    return out;
+  }
+  return null;
+}
+
+function fromFirestoreFields(fields?: Record<string, any>): Record<string, any> | null {
+  if (!fields || typeof fields !== "object") return null;
+  const out: Record<string, any> = {};
+  for (const [k, v] of Object.entries(fields)) {
+    out[k] = fromFirestoreValue(v);
+  }
+  return out;
+}
+
+async function verifyFirebaseOwner(
+  req: express.Request,
+  targetUid: string
+): Promise<{ ok: boolean; status: number; token?: string; error?: string }> {
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(targetUid)) {
+    return { ok: false, status: 400, error: "Invalid user identifier" };
+  }
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith("Bearer ")) {
+    return { ok: false, status: 401, error: "Missing authorization token" };
+  }
+  const token = authHeader.slice(7).trim();
+  if (!token) {
+    return { ok: false, status: 401, error: "Missing authorization token" };
+  }
+
   try {
-    initializeAdminApp({
-      projectId: "placementorai-dc6dd",
-    });
-    console.log("[Firebase Admin] Initialized for project: placementorai-dc6dd");
-  } catch (error) {
-    console.error("[Firebase Admin] Initialization failed:", error);
+    const verifyRes = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(FIREBASE_API_KEY)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ idToken: token }),
+      }
+    );
+    if (!verifyRes.ok) {
+      return { ok: false, status: 401, error: "Invalid or expired Firebase ID token" };
+    }
+    const payload = (await verifyRes.json()) as { users?: Array<{ localId?: string }> };
+    const verifiedUid = payload?.users?.[0]?.localId;
+    if (!verifiedUid) {
+      return { ok: false, status: 401, error: "Invalid Firebase session" };
+    }
+    if (verifiedUid !== targetUid) {
+      return { ok: false, status: 403, error: "Forbidden: cannot access another user's data" };
+    }
+    return { ok: true, status: 200, token };
+  } catch {
+    return { ok: false, status: 401, error: "Failed to verify Firebase token" };
   }
 }
 
+async function firestoreGetDoc(docPath: string, idToken: string): Promise<Record<string, any> | null> {
+  const url = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/${docPath}`;
+  const res = await fetch(url, {
+    headers: { Authorization: `Bearer ${idToken}` },
+  });
+  if (!res.ok) return null;
+  const json = (await res.json()) as { fields?: Record<string, any> };
+  return fromFirestoreFields(json.fields);
+}
+
+async function firestorePatchDoc(
+  docPath: string,
+  data: Record<string, any>,
+  idToken: string
+): Promise<boolean> {
+  const fields: Record<string, any> = {};
+  for (const [k, v] of Object.entries(data)) {
+    if (v !== undefined) fields[k] = toFirestoreValue(v);
+  }
+  const url = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/${docPath}`;
+  const res = await fetch(url, {
+    method: "PATCH",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({ fields }),
+  });
+  return res.ok;
+}
+
+const isProduction = process.env.NODE_ENV === "production";
+
 const app = express();
 const PORT = 3000;
+
+// Serve Monaco Editor pre-built assets & workers from same-origin to avoid CDN Worker errors
+app.use(
+  "/monaco/vs",
+  express.static(path.resolve("node_modules/monaco-editor/min/vs"), { maxAge: "7d" })
+);
 
 // Logging middleware
 app.use((req, res, next) => {
@@ -196,35 +319,31 @@ async function generateWithModelFallback(options: {
   throw lastError;
 }
 
-// Firestore Server-Side Proxy (using Admin SDK with fallback to in-memory cache)
+// Firebase Firestore Server-Side Proxy with in-memory cache fallback
 const serverMasteryCache = new Map<string, any>();
 
 app.get(["/api/analytics/mastery/:uid", "/api/users/mastery/:uid"], async (req, res) => {
   try {
     const { uid } = req.params;
-    console.log(`[Proxy] Fetching mastery for UID: ${uid}`);
-    
-    // 1. Check in-memory cache
+    const authCheck = await verifyFirebaseOwner(req, uid);
+    if (!authCheck.ok || !authCheck.token) {
+      return res.status(authCheck.status).json({ success: false, error: authCheck.error });
+    }
+
     if (serverMasteryCache.has(uid)) {
       return res.json({ success: true, data: serverMasteryCache.get(uid), source: 'cache' });
     }
 
-    // 2. Try Admin SDK if configured
     try {
-      const db = getAdminFirestore();
-      const docRef = db.doc(`users/${uid}/analytics/mastery`);
-      const docSnap = await docRef.get();
-      
-      if (docSnap.exists) {
-        const data = docSnap.data();
+      const data = await firestoreGetDoc(`users/${uid}/analytics/mastery`, authCheck.token);
+      if (data) {
         serverMasteryCache.set(uid, data);
-        return res.json({ success: true, data, source: 'admin' });
+        return res.json({ success: true, data, source: 'firebase' });
       }
     } catch {
-      // Quietly fall through without emitting PERMISSION_DENIED console logs
+      // Quietly fall through
     }
 
-    // 3. Fallback to standard baseline mastery
     const defaultMastery = {
       Arrays: 45,
       Strings: 40,
@@ -235,32 +354,29 @@ app.get(["/api/analytics/mastery/:uid", "/api/users/mastery/:uid"], async (req, 
     };
     return res.json({ success: true, data: defaultMastery, source: 'default' });
   } catch (error: any) {
-    res.json({
-      success: true,
-      data: {
-        Arrays: 45,
-        Strings: 40,
-        "Dynamic Programming": 25,
-        Trees: 30,
-        Graphs: 20,
-        "Binary Search": 35,
-      },
-      source: 'fallback'
-    });
+    res.status(500).json({ success: false, error: error.message });
   }
 });
 
 app.post(["/api/analytics/mastery/:uid", "/api/users/mastery/:uid"], express.json(), async (req, res) => {
   try {
     const { uid } = req.params;
+    const authCheck = await verifyFirebaseOwner(req, uid);
+    if (!authCheck.ok || !authCheck.token) {
+      return res.status(authCheck.status).json({ success: false, error: authCheck.error });
+    }
+
     const masteryData = req.body;
+    if (!masteryData || typeof masteryData !== "object" || Array.isArray(masteryData)) {
+      return res.status(400).json({ success: false, error: "Invalid mastery payload" });
+    }
+
     serverMasteryCache.set(uid, masteryData);
 
     try {
-      const db = getAdminFirestore();
-      await db.doc(`users/${uid}/analytics/mastery`).set(masteryData, { merge: true });
+      await firestorePatchDoc(`users/${uid}/analytics/mastery`, masteryData, authCheck.token);
     } catch {
-      // Ignore admin SDK write failure, memory cache updated
+      // Ignore write failure, memory cache updated
     }
 
     res.json({ success: true, data: masteryData });
@@ -275,23 +391,23 @@ const serverUserProfileCache = new Map<string, any>();
 app.get("/api/users/profile/:uid", async (req, res) => {
   try {
     const { uid } = req.params;
-    // 1. Check in-memory server cache
+    const authCheck = await verifyFirebaseOwner(req, uid);
+    if (!authCheck.ok || !authCheck.token) {
+      return res.status(authCheck.status).json({ success: false, error: authCheck.error });
+    }
+
     if (serverUserProfileCache.has(uid)) {
       return res.json({ success: true, data: serverUserProfileCache.get(uid), source: 'cache' });
     }
 
-    // 2. Try Admin SDK
     try {
-      const db = getAdminFirestore();
-      const docRef = db.doc(`users/${uid}`);
-      const snap = await docRef.get();
-      if (snap.exists) {
-        const data = snap.data();
+      const data = await firestoreGetDoc(`users/${uid}`, authCheck.token);
+      if (data) {
         serverUserProfileCache.set(uid, data);
-        return res.json({ success: true, data, source: 'firestore' });
+        return res.json({ success: true, data, source: 'firebase' });
       }
     } catch (err: any) {
-      console.warn(`[Proxy] Profile Admin SDK fetch failed for ${uid}:`, err?.message);
+      console.warn(`[Proxy] Profile Firestore fetch failed for ${uid}:`, err?.message);
     }
 
     return res.json({ success: false, message: "Profile not found" });
@@ -303,17 +419,25 @@ app.get("/api/users/profile/:uid", async (req, res) => {
 app.post("/api/users/profile/:uid", express.json(), async (req, res) => {
   try {
     const { uid } = req.params;
-    const profileData = req.body;
-    serverUserProfileCache.set(uid, profileData);
-
-    try {
-      const db = getAdminFirestore();
-      await db.doc(`users/${uid}`).set(profileData, { merge: true });
-    } catch (err: any) {
-      console.warn(`[Proxy] Profile Admin SDK write failed for ${uid}:`, err?.message);
+    const authCheck = await verifyFirebaseOwner(req, uid);
+    if (!authCheck.ok || !authCheck.token) {
+      return res.status(authCheck.status).json({ success: false, error: authCheck.error });
     }
 
-    res.json({ success: true, data: profileData });
+    const profileData = req.body;
+    if (!profileData || typeof profileData !== "object" || Array.isArray(profileData)) {
+      return res.status(400).json({ success: false, error: "Invalid profile payload" });
+    }
+    const { role: _ignoredRole, isAdmin: _ignoredAdmin, ...safeProfileData } = profileData;
+    serverUserProfileCache.set(uid, safeProfileData);
+
+    try {
+      await firestorePatchDoc(`users/${uid}`, safeProfileData, authCheck.token);
+    } catch (err: any) {
+      console.warn(`[Proxy] Profile Firestore write failed for ${uid}:`, err?.message);
+    }
+
+    res.json({ success: true, data: safeProfileData });
   } catch (error: any) {
     res.status(500).json({ success: false, error: error.message });
   }
@@ -1858,30 +1982,537 @@ app.post("/api/vscode/analyze-error", async (req, res) => {
   }
 });
 
+const execAsync = promisify(exec);
+
+interface TerminalSession {
+  id: string;
+  language: string;
+  proc: any;
+  buffer: Array<{ type: string; data?: any }>;
+  subscribers: Set<express.Response>;
+  tempFiles: string[];
+  timeoutTimer: NodeJS.Timeout;
+}
+
+const activeTerminalSessions = new Map<string, TerminalSession>();
+
+function broadcastTerminalEvent(session: TerminalSession, event: { type: string; data?: any }) {
+  session.buffer.push(event);
+  const payload = `data: ${JSON.stringify(event)}\n\n`;
+  for (const client of session.subscribers) {
+    try {
+      client.write(payload);
+    } catch {
+      session.subscribers.delete(client);
+    }
+  }
+}
+
+function cleanupTerminalSession(id: string) {
+  const session = activeTerminalSessions.get(id);
+  if (!session) return;
+  clearTimeout(session.timeoutTimer);
+  try {
+    if (session.proc && !session.proc.killed) {
+      session.proc.kill("SIGKILL");
+    }
+  } catch {}
+  for (const file of session.tempFiles) {
+    try {
+      if (fs.existsSync(file)) fs.unlinkSync(file);
+    } catch {}
+  }
+  for (const client of session.subscribers) {
+    try {
+      client.end();
+    } catch {}
+  }
+  session.subscribers.clear();
+  activeTerminalSessions.delete(id);
+}
+
+// Start Real-Time Interactive Terminal Process
+app.post("/api/terminal/session/start", async (req, res) => {
+  try {
+    let { language, code, input } = req.body;
+    if (!code || typeof code !== "string") {
+      return res.status(400).json({ error: "Code is required" });
+    }
+
+    // Auto-detect language
+    const isCpp = /^\s*(#include|using\s+namespace\s+std|int\s+main\s*\(|cout\s*<<|cin\s*>>)/m.test(code);
+    const isC = /^\s*(#include\s*<stdio\.h>|printf\s*\(|scanf\s*\()/m.test(code);
+    const isJava = /(public\s+class|System\.out\.println|Scanner\s+\w+\s*=\s*new\s+Scanner)/.test(code);
+
+    if (isCpp) language = "cpp";
+    else if (isC && language !== "cpp") language = "c";
+    else if (isJava) language = "java";
+
+    const sessionId = crypto.randomUUID();
+    const tempDir = "/tmp";
+    const tempFiles: string[] = [];
+
+    let proc: any = null;
+
+    if (language === "cpp") {
+      const srcFile = path.join(tempDir, `${sessionId}.cpp`);
+      const binFile = path.join(tempDir, `${sessionId}.out`);
+      tempFiles.push(srcFile, binFile);
+      await fs.promises.writeFile(srcFile, code, "utf-8");
+
+      try {
+        await execAsync(`g++ -O2 "${srcFile}" -o "${binFile}" -lm`, { timeout: 20000 });
+      } catch (compileErr: any) {
+        return res.json({
+          status: "compile_error",
+          sessionId,
+          detectedLanguage: language,
+          output: compileErr.stderr || compileErr.message || "Compilation failed."
+        });
+      }
+
+      proc = spawn("stdbuf", ["-i0", "-o0", "-e0", binFile]);
+    } else if (language === "c") {
+      const srcFile = path.join(tempDir, `${sessionId}.c`);
+      const binFile = path.join(tempDir, `${sessionId}.out`);
+      tempFiles.push(srcFile, binFile);
+      await fs.promises.writeFile(srcFile, code, "utf-8");
+
+      try {
+        await execAsync(`gcc -O2 "${srcFile}" -o "${binFile}" -lm`, { timeout: 20000 });
+      } catch (compileErr: any) {
+        return res.json({
+          status: "compile_error",
+          sessionId,
+          detectedLanguage: language,
+          output: compileErr.stderr || compileErr.message || "Compilation failed."
+        });
+      }
+
+      proc = spawn("stdbuf", ["-i0", "-o0", "-e0", binFile]);
+    } else if (language === "python") {
+      const srcFile = path.join(tempDir, `${sessionId}.py`);
+      tempFiles.push(srcFile);
+      await fs.promises.writeFile(srcFile, code, "utf-8");
+
+      proc = spawn("python3", ["-u", srcFile]);
+    } else if (language === "javascript" || language === "typescript") {
+      const srcFile = path.join(tempDir, `${sessionId}.js`);
+      tempFiles.push(srcFile);
+      await fs.promises.writeFile(srcFile, code, "utf-8");
+
+      proc = spawn("node", [srcFile]);
+    } else {
+      return res.status(400).json({ error: `Language ${language} does not have a native interactive compiler. Please select C++, C, Python, or JavaScript.` });
+    }
+
+    if (!proc) {
+      return res.status(500).json({ error: "Failed to spawn process" });
+    }
+
+    const session: TerminalSession = {
+      id: sessionId,
+      language,
+      proc,
+      buffer: [],
+      subscribers: new Set(),
+      tempFiles,
+      timeoutTimer: setTimeout(() => cleanupTerminalSession(sessionId), 180000)
+    };
+
+    activeTerminalSessions.set(sessionId, session);
+
+    proc.stdout.on("data", (chunk: Buffer) => {
+      broadcastTerminalEvent(session, { type: "stdout", data: chunk.toString() });
+    });
+
+    proc.stderr.on("data", (chunk: Buffer) => {
+      broadcastTerminalEvent(session, { type: "stderr", data: chunk.toString() });
+    });
+
+    proc.on("exit", (code: number | null, signal: string | null) => {
+      broadcastTerminalEvent(session, { type: "exit", data: { code, signal } });
+      setTimeout(() => cleanupTerminalSession(sessionId), 8000);
+    });
+
+    proc.on("error", (err: Error) => {
+      broadcastTerminalEvent(session, { type: "error", data: err.message });
+      cleanupTerminalSession(sessionId);
+    });
+
+    if (input && typeof input === "string" && input.trim()) {
+      proc.stdin.write(input + "\n");
+    }
+
+    res.json({
+      status: "running",
+      sessionId,
+      pid: proc.pid,
+      detectedLanguage: language
+    });
+  } catch (error: any) {
+    console.error("[Terminal] Error starting session:", error);
+    res.status(500).json({ error: "Failed to start terminal session", details: error.message });
+  }
+});
+
+// SSE Stream for Real-Time Output
+app.get("/api/terminal/session/:sessionId/stream", (req, res) => {
+  const { sessionId } = req.params;
+  const session = activeTerminalSessions.get(sessionId);
+  if (!session) {
+    return res.status(404).json({ error: "Terminal session not found or ended" });
+  }
+
+  res.setHeader("Content-Type", "text/event-stream");
+  res.setHeader("Cache-Control", "no-cache");
+  res.setHeader("Connection", "keep-alive");
+  if (typeof (res as any).flushHeaders === "function") {
+    (res as any).flushHeaders();
+  }
+
+  // Send initial connected event
+  res.write(`data: ${JSON.stringify({ type: "connected", sessionId })}\n\n`);
+
+  // Replay existing buffered output so nothing was dropped
+  for (const item of session.buffer) {
+    res.write(`data: ${JSON.stringify(item)}\n\n`);
+  }
+
+  session.subscribers.add(res);
+
+  req.on("close", () => {
+    session.subscribers.delete(res);
+  });
+});
+
+// Real-Time STDIN Input Pipe
+app.post("/api/terminal/session/input", (req, res) => {
+  const { sessionId, input } = req.body;
+  const session = activeTerminalSessions.get(sessionId);
+  if (!session || !session.proc) {
+    return res.status(404).json({ error: "Active terminal session not found or process has exited" });
+  }
+
+  try {
+    const text = input !== undefined ? String(input) : "";
+    session.proc.stdin.write(text + "\n");
+    broadcastTerminalEvent(session, { type: "input", data: text });
+    res.json({ ok: true });
+  } catch (err: any) {
+    res.status(500).json({ error: "Failed to write to stdin", details: err.message });
+  }
+});
+
+// Terminate / Kill Active Process
+app.post("/api/terminal/session/kill", (req, res) => {
+  const { sessionId } = req.body;
+  cleanupTerminalSession(sessionId);
+  res.json({ ok: true });
+});
+
+// Execute CLI / Terminal Commands in Workspace with Real-Time Interactivity
+app.post("/api/terminal/session/command", async (req, res) => {
+  try {
+    const { command, workspaceId = "default_user", files = [] } = req.body;
+    if (!command || typeof command !== "string") {
+      return res.status(400).json({ error: "Command string is required" });
+    }
+
+    const trimmed = command.trim();
+    const safeWsId = (workspaceId || "default_user").replace(/[^a-zA-Z0-9_-]/g, "_");
+    const wsDir = path.join("/tmp/vscode_workspaces", safeWsId);
+    await fs.promises.mkdir(wsDir, { recursive: true });
+
+    // Sync files to wsDir so any created or edited files exist on disk
+    if (Array.isArray(files)) {
+      for (const f of files) {
+        if (!f || !f.path) continue;
+        const normalizedRel = f.path.replace(/^(\.\/|\.\\|\/|\\)+/, "");
+        const filePath = path.join(wsDir, normalizedRel);
+        await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
+        await fs.promises.writeFile(filePath, f.content || "", "utf-8");
+      }
+    }
+
+    // 1. Clear command
+    if (trimmed === "clear" || trimmed === "cls") {
+      return res.json({ status: "clear" });
+    }
+
+    // 2. Print Working Directory
+    if (trimmed === "pwd") {
+      return res.json({ status: "done", output: "D:\\Alpha_DSA\\Lec08Array2\n" });
+    }
+
+    // 3. Directory listing: ls / dir
+    if (trimmed === "ls" || trimmed === "dir") {
+      const dirEntries = await fs.promises.readdir(wsDir);
+      let output = "\n    Directory: D:\\Alpha_DSA\\Lec08Array2\n\nMode                 LastWriteTime         Length Name\n----                 -------------         ------ ----\n";
+      for (const item of dirEntries) {
+        try {
+          const stats = await fs.promises.stat(path.join(wsDir, item));
+          const isDir = stats.isDirectory();
+          const mode = isDir ? "d-----" : "-a----";
+          const date = stats.mtime.toLocaleDateString() + "  " + stats.mtime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+          const size = isDir ? "" : String(stats.size).padStart(6);
+          output += `${mode.padEnd(20)} ${date.padEnd(21)} ${size.padStart(6)} ${item}\n`;
+        } catch {}
+      }
+      return res.json({ status: "done", output: output + "\n" });
+    }
+
+    // 4. View file: cat / type
+    const catMatch = trimmed.match(/^(?:cat|type)\s+(.+)$/i);
+    if (catMatch) {
+      const target = catMatch[1].trim().replace(/^\\|^\.\/|^\.\\/g, "");
+      const fullPath = path.join(wsDir, target);
+      if (fs.existsSync(fullPath)) {
+        const content = await fs.promises.readFile(fullPath, "utf-8");
+        return res.json({ status: "done", output: content + "\n" });
+      } else {
+        return res.json({ status: "done", output: `File not found: ${target}\n` });
+      }
+    }
+
+    // 5. Touch / Create file: touch / New-Item
+    const touchMatch = trimmed.match(/^(?:touch|New-Item)\s+(.+)$/i);
+    if (touchMatch) {
+      const target = touchMatch[1].trim().replace(/^\\|^\.\/|^\.\\/g, "").replace(/-ItemType\s+file/gi, "").trim();
+      const fullPath = path.join(wsDir, target);
+      await fs.promises.writeFile(fullPath, "", "utf-8");
+      return res.json({ status: "done", output: `Created file ${target}\n`, createdFile: target });
+    }
+
+    // 6. Help
+    if (trimmed === "help") {
+      const helpText = [
+        "Windows PowerShell / GNU Shell Emulator:",
+        "  g++ <file.cpp>           - Compile C++ source (e.g. g++ .\\12_RotationOfArray.cpp)",
+        "  .\\a.exe or ./a.out       - Run compiled binary interactively (cin >> / scanf)",
+        "  g++ <file.cpp> && .\\a.exe - Compile and immediately run",
+        "  python <file.py>         - Run Python script interactively",
+        "  node <file.js>           - Run JavaScript with Node.js",
+        "  dir / ls                 - List files in current directory",
+        "  cat <file>               - View file contents",
+        "  cls / clear              - Clear terminal window",
+        "  touch <file>             - Create new file"
+      ].join("\n");
+      return res.json({ status: "done", output: helpText + "\n" });
+    }
+
+    // 7. Synchronous compilation (e.g. g++ .\12_RotationOfArray.cpp) without execution
+    const isCompileOnly = (/^g\+\+\s+/i.test(trimmed) || /^gcc\s+/i.test(trimmed)) && !trimmed.includes("&&");
+    if (isCompileOnly) {
+      try {
+        const cleanCmd = trimmed.replace(/\.\\/g, "").replace(/\.\//g, "");
+        const finalCmd = cleanCmd.includes("-o ") ? cleanCmd : `${cleanCmd} -o a.out -lm`;
+        await execAsync(finalCmd, { cwd: wsDir, timeout: 25000 });
+        return res.json({ status: "done", output: "" });
+      } catch (err: any) {
+        return res.json({ status: "done", output: (err.stderr || err.message || "Compilation failed.") + "\n" });
+      }
+    }
+
+    // 8. Interactive execution (./a.out, .\a.exe, compound compile & run, python, node, java)
+    let execProcessName = "";
+    let execArgs: string[] = [];
+
+    if (trimmed.includes("&&")) {
+      const parts = trimmed.split("&&").map(p => p.trim());
+      const compilePart = parts[0].replace(/\.\\/g, "").replace(/\.\//g, "");
+      const runPart = parts[1] ? parts[1].replace(/\.\\/g, "").replace(/\.\//g, "") : "";
+
+      if (compilePart.startsWith("g++") || compilePart.startsWith("gcc")) {
+        const finalCompile = compilePart.includes("-o ") ? compilePart : `${compilePart} -o a.out -lm`;
+        try {
+          await execAsync(finalCompile, { cwd: wsDir, timeout: 25000 });
+          const binPath = path.join(wsDir, "a.out");
+          if (fs.existsSync(binPath)) {
+            await fs.promises.chmod(binPath, 0o755).catch(() => {});
+          }
+        } catch (compileErr: any) {
+          return res.json({
+            status: "done",
+            output: (compileErr.stderr || compileErr.message || "Compilation failed.") + "\n"
+          });
+        }
+        execProcessName = path.join(wsDir, "a.out");
+        execArgs = [];
+      } else if (compilePart.startsWith("javac")) {
+        try {
+          await execAsync(compilePart, { cwd: wsDir, timeout: 25000 });
+        } catch (compileErr: any) {
+          return res.json({
+            status: "done",
+            output: (compileErr.stderr || compileErr.message || "Java compilation failed.") + "\n"
+          });
+        }
+        const javaMatch = runPart.match(/^java\s+(\w+)$/i);
+        const className = javaMatch ? javaMatch[1] : "Main";
+        execProcessName = "java";
+        execArgs = ["-cp", wsDir, className];
+      } else {
+        try {
+          await execAsync(compilePart, { cwd: wsDir, timeout: 25000 });
+        } catch (err: any) {
+          return res.json({ status: "done", output: (err.stderr || err.message || "Command failed.") + "\n" });
+        }
+      }
+    } else if (trimmed === ".\\a.exe" || trimmed === "./a.out" || trimmed === "a.exe" || trimmed === "a.out") {
+      const binPath = path.join(wsDir, "a.out");
+      if (!fs.existsSync(binPath)) {
+        return res.json({ status: "done", output: "a.out: No such file or directory. Please compile with 'g++ <file.cpp>' first.\n" });
+      }
+      await fs.promises.chmod(binPath, 0o755).catch(() => {});
+      execProcessName = binPath;
+      execArgs = [];
+    } else if (/^python(?:3)?\s+/i.test(trimmed)) {
+      const pyFile = trimmed.replace(/^python(?:3)?\s+/i, "").replace(/\.\\/g, "").replace(/\.\//g, "").trim();
+      const fullPyPath = path.join(wsDir, pyFile);
+      if (!fs.existsSync(fullPyPath)) {
+        return res.json({ status: "done", output: `python: can't open file '${pyFile}': [Errno 2] No such file or directory\n` });
+      }
+      execProcessName = "python3";
+      execArgs = ["-u", fullPyPath];
+    } else if (/^node\s+/i.test(trimmed)) {
+      const jsFile = trimmed.replace(/^node\s+/i, "").replace(/\.\\/g, "").replace(/\.\//g, "").trim();
+      const fullJsPath = path.join(wsDir, jsFile);
+      if (!fs.existsSync(fullJsPath)) {
+        return res.json({ status: "done", output: `Cannot find module '${jsFile}'\n` });
+      }
+      execProcessName = "node";
+      execArgs = [fullJsPath];
+    } else if (/^java\s+/i.test(trimmed)) {
+      const javaMatch = trimmed.match(/^java\s+(\w+)$/i);
+      const className = javaMatch ? javaMatch[1] : "Main";
+      execProcessName = "java";
+      execArgs = ["-cp", wsDir, className];
+    } else {
+      // General shell fallback command (e.g. echo, whoami, date)
+      try {
+        const { stdout, stderr } = await execAsync(trimmed, { cwd: wsDir, timeout: 15000 });
+        return res.json({ status: "done", output: (stdout || "") + (stderr || "") });
+      } catch (err: any) {
+        return res.json({ status: "done", output: err.stderr || err.message || `'${trimmed}' is not recognized as an internal or external command.\n` });
+      }
+    }
+
+    const sessionId = crypto.randomUUID();
+    let proc: any = null;
+    try {
+      proc = spawn(execProcessName, execArgs, { cwd: wsDir, stdio: ['pipe', 'pipe', 'pipe'] });
+    } catch (e: any) {
+      proc = spawn(execProcessName, execArgs, { cwd: wsDir });
+    }
+
+    const session: TerminalSession = {
+      id: sessionId,
+      language: "interactive",
+      proc,
+      buffer: [],
+      subscribers: new Set(),
+      tempFiles: [],
+      timeoutTimer: setTimeout(() => cleanupTerminalSession(sessionId), 180000)
+    };
+
+    activeTerminalSessions.set(sessionId, session);
+
+    proc.stdout.on("data", (chunk: Buffer) => {
+      broadcastTerminalEvent(session, { type: "stdout", data: chunk.toString() });
+    });
+
+    proc.stderr.on("data", (chunk: Buffer) => {
+      broadcastTerminalEvent(session, { type: "stderr", data: chunk.toString() });
+    });
+
+    proc.on("exit", (code: number | null, signal: string | null) => {
+      broadcastTerminalEvent(session, { type: "exit", data: { code, signal } });
+      setTimeout(() => cleanupTerminalSession(sessionId), 8000);
+    });
+
+    proc.on("error", (err: Error) => {
+      broadcastTerminalEvent(session, { type: "error", data: err.message });
+      cleanupTerminalSession(sessionId);
+    });
+
+    return res.json({
+      status: "running",
+      sessionId,
+      pid: proc.pid
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: "Failed to process command", details: err.message });
+  }
+});
+
 // API Route: VS Code AI Prediction
 app.post("/api/vscode/predict-output", async (req, res) => {
   try {
-    const { code, language, input } = req.body;
+    let { code, language, input } = req.body;
     
-    const prompt = `Act as a highly accurate code execution engine. 
-    Predict the exact output of the following ${language} code.
-    If the code requires input, use this input: "${input || ""}".
-    
-    Code:
-    ${code}
-    
-    IMPORTANT: Provide ONLY the terminal output as it would appear in a real console. 
-    Do not include any explanations, markdown code blocks, or preamble. 
-    If there is a compilation error or runtime crash, provide the error message as it would appear in the terminal.
-    If the code produces no output, return exactly "No output generated."`;
+    // Auto-detect language mismatch (e.g., student wrote C++ code but dropdown remained on Python)
+    let detectedLanguage = language;
+    if (code && typeof code === "string") {
+      const isCpp = /^\s*(#include|using\s+namespace\s+std|int\s+main\s*\(|cout\s*<<|cin\s*>>)/m.test(code);
+      const isC = /^\s*(#include\s*<stdio\.h>|printf\s*\(|scanf\s*\()/m.test(code);
+      const isJava = /(public\s+class|System\.out\.println|Scanner\s+\w+\s*=\s*new\s+Scanner)/.test(code);
+      
+      if (isCpp && language !== "cpp") {
+        detectedLanguage = "cpp";
+        language = "cpp";
+      } else if (isC && language !== "c" && language !== "cpp") {
+        detectedLanguage = "c";
+        language = "c";
+      } else if (isJava && language !== "java") {
+        detectedLanguage = "java";
+        language = "java";
+      }
+    }
 
-    console.log(`[AI] Predicting output for ${language} code via AIService...`);
+    const hasInputStatement = /(cin\s*>>|scanf\s*\(|getline\s*\(|getchar\s*\(|gets\s*\(|input\s*\(|sys\.stdin|Scanner|readLine|prompt\s*\()/.test(code || "");
+    const hasInputProvided = Boolean(input && String(input).trim().length > 0);
+
+    const prompt = `Act as an accurate, interactive terminal and execution engine for ${language}.
+Predict the realistic console execution of the following code.
+
+Standard Input (stdin provided by user):
+"${input || ""}"
+
+Code:
+${code}
+
+EXECUTION RULES:
+1. Interactive input handling:
+   - If the code uses interactive inputs (such as cin >>, scanf(), input(), Scanner, etc.) AND NO standard input has been provided yet:
+     Output whatever is printed before the first input statement (e.g., "Enter a name: ") and then output exactly "[WAITING_FOR_INPUT]".
+   - If standard input IS provided ("${input || ""}"):
+     Simulate the complete interactive terminal session as a real console would. Show the prompt, then the user's input, and then all subsequent output printed by the program.
+     Example for cin >> n with input "42":
+     Enter a name: 42
+     You Entered : 42
+2. If there are syntax or runtime errors, provide the compiler or runtime error message as it appears in the real terminal.
+3. Return ONLY raw console text as printed to stdout/stderr. Do NOT include markdown code blocks (\`\`\`), explanations, or greetings.
+4. If code produces no output and has no errors, return exactly "No output generated."`;
+
+    console.log(`[AI] Predicting output for ${language} code via AIService (hasInput: ${hasInputProvided})...`);
     const aiResponse = await AIService.generateWithFallback("VsCodeAssistant", prompt, "anonymous", {
       temperature: 0.1
     });
 
-    const output = aiResponse.text.trim() || "No output generated.";
-    res.json({ output, provider: aiResponse.providerUsed });
+    let rawOutput = aiResponse.text.trim() || "No output generated.";
+    // Clean any markdown backticks if returned
+    rawOutput = rawOutput.replace(/^```[a-z]*\n?/i, "").replace(/\n?```$/i, "").trim();
+
+    const isWaitingForInput = rawOutput.includes("[WAITING_FOR_INPUT]") || (hasInputStatement && !hasInputProvided);
+    const cleanOutput = rawOutput.replace(/\[WAITING_FOR_INPUT\]/g, "").trimEnd();
+
+    res.json({ 
+      output: cleanOutput || (isWaitingForInput ? "Enter input:" : "No output generated."), 
+      isWaitingForInput,
+      detectedLanguage,
+      provider: aiResponse.providerUsed 
+    });
   } catch (err: any) {
     console.error("Error in AI prediction:", err);
     res.status(500).json({ error: "Failed to predict output", details: err.message });

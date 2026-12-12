@@ -2,8 +2,7 @@ import React, { useState, useEffect } from 'react';
 import AppLayout from '../../components/AppLayout';
 import { motion } from 'framer-motion';
 import { Settings, Users, Calendar, Plus, Save, Clock, Trash2, Upload, CheckCircle2, XCircle, Wand2 } from 'lucide-react';
-import { db } from '../../lib/firebase';
-import { doc, getDoc, setDoc, onSnapshot, collection, addDoc, serverTimestamp, deleteDoc } from 'firebase/firestore';
+import { db, doc, getDoc, setDoc, onSnapshot, collection, addDoc, serverTimestamp, deleteDoc } from '../../lib/firebase';
 import { extractTextFromPDF, extractTextPagesFromPDF } from '../../utils/pdfExtractor';
 
 export default function AdminTestPapers() {

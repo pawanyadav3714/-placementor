@@ -6,8 +6,7 @@ import {
   Award, BarChart2, Clock, Trash2, Zap, Brain
 } from 'lucide-react';
 import { MCQQuestion, QuizAttempt } from '../types';
-import { db } from '../lib/firebase';
-import { collection, addDoc, query, where, orderBy, limit, getDocs } from 'firebase/firestore';
+import { db, collection, addDoc, query, where, orderBy, limit, getDocs } from '../lib/firebase';
 import { useAuth } from '../contexts/AuthContext';
 
 interface AptitudeQuizProps {

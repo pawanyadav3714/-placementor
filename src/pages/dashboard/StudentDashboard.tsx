@@ -15,6 +15,11 @@ import {
   ArrowRight,
   WifiOff,
   RefreshCcw,
+  ClipboardList,
+  Bot,
+  Activity,
+  BarChart3,
+  Sparkles,
 } from "lucide-react";
 import {
   ResponsiveContainer,
@@ -34,8 +39,8 @@ import {
   Cell,
 } from "recharts";
 import { useAuth } from "../../contexts/AuthContext";
-import { db } from "../../lib/firebase";
 import {
+  db,
   collection,
   getDocs,
   getDoc,
@@ -44,7 +49,9 @@ import {
   onSnapshot,
   doc,
   setDoc,
-} from "firebase/firestore";
+  getAccessToken,
+  FIREBASE_CONSOLE_URL,
+} from "../../lib/firebase";
 import { useNavigate, Link } from "react-router-dom";
 import { safeStringify } from "../../utils/safeStringify";
 
@@ -66,7 +73,6 @@ export default function StudentDashboard() {
   const [rankInsight, setRankInsight] = useState<string>(
     "Calculating your standing...",
   );
-  const [roadmapProgress, setRoadmapProgress] = useState<number>(0);
   const [weeklyPerformance, setWeeklyPerformance] = useState<any[]>([]);
   const [isPerformanceLoading, setIsPerformanceLoading] = useState(true);
   const [isRankLoading, setIsRankLoading] = useState<boolean>(true);
@@ -111,15 +117,12 @@ export default function StudentDashboard() {
     try {
       setConnectionStatus('connected');
       setProxyHint(null);
-      console.log(`[Dashboard] Fetching mastery for UID: ${user.uid} on Project: ${db.app.options.projectId}`);
-      
       // ATTEMPT 1: Direct Client Fetch (Fastest)
       try {
         const docRef = doc(db, "users", user.uid, "analytics", "mastery");
         const docSnap = await getDoc(docRef);
         
         if (docSnap.exists()) {
-          console.log("[Dashboard] Mastery doc found via client");
           setMasteryData(prev => ({ ...prev, ...docSnap.data() }));
           return;
         }
@@ -127,12 +130,14 @@ export default function StudentDashboard() {
         console.warn("[Dashboard] Client fetch failed, falling back to proxy...", clientErr.message);
       }
 
-      // ATTEMPT 2: Server-Side Proxy (Bypasses browser network blocks)
+      // ATTEMPT 2: Server-Side Proxy
       try {
-        const response = await fetch(`/api/analytics/mastery/${user.uid}`);
+        const token = await getAccessToken();
+        const response = await fetch(`/api/analytics/mastery/${encodeURIComponent(user.uid)}`, {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        });
         const result = await response.json();
         if (result.success && result.data) {
-          console.log("[Dashboard] Mastery data fetched via proxy");
           setMasteryData(prev => ({ ...prev, ...result.data }));
           return;
         } else if (result.hint) {
@@ -228,27 +233,7 @@ export default function StudentDashboard() {
     });
   }, [masteryData, problemsSolvedCount, bestResumeScore]);
 
-  useEffect(() => {
-    const fetchRoadmapProgress = async () => {
-      if (!user) return;
-      try {
-        const q = query(collection(db, "users", user.uid, "roadmap_data"));
-        const snapshot = await getDocs(q);
-        let completed = 0;
-        let total = 100; // Expected total topics roughly
-        snapshot.forEach((doc) => {
-          const data = doc.data();
-          if (data.completedTopics) {
-            completed += Object.keys(data.completedTopics).length;
-          }
-        });
-        setRoadmapProgress(Math.min(100, Math.round((completed / total) * 100)));
-      } catch (e) {
-        console.error("Error fetching roadmap progress:", e);
-      }
-    };
-    fetchRoadmapProgress();
-  }, [user]);
+
 
   useEffect(() => {
     // Generate multi-dimensional performance data
@@ -274,7 +259,6 @@ export default function StudentDashboard() {
         "Coding": getMetric(problemsSolvedCount * 2, 0.5),
         "Aptitude": getMetric(80, 0.3),
         "Companies": getMetric(70, 0.7),
-        "Roadmaps": getMetric(roadmapProgress, 0.4),
         "Tests": getMetric(completedTestsCount * 15, 0.6),
         "Resume": getMetric(bestResumeScore || 60, 0.2),
         "Interviews": getMetric(bestInterviewScore || 50, 0.8),
@@ -285,38 +269,42 @@ export default function StudentDashboard() {
 
     setWeeklyPerformance(newWeeklyData);
     setIsPerformanceLoading(false);
-  }, [problemsSolvedCount, completedTestsCount, bestResumeScore, bestInterviewScore, roadmapProgress]);
+  }, [problemsSolvedCount, completedTestsCount, bestResumeScore, bestInterviewScore]);
   useEffect(() => {
     if (!user) return;
-    // Listen for pending released tests
-    const q = query(
-      collection(db, "released_tests"),
-      where("active", "==", true),
-    );
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      const tests: any[] = [];
-      const now = new Date();
-      snapshot.forEach((doc) => {
-        const test: any = { id: doc.id, ...doc.data() };
-        if (test.assignDate && test.assignTime) {
-          const assignDateTime = new Date(
-            `${test.assignDate}T${test.assignTime}`,
-          );
-          const endTime = new Date(
-            assignDateTime.getTime() + (test.duration || 60) * 60000,
-          );
-          if (now <= endTime) {
+    try {
+      // Listen for pending released tests
+      const q = query(
+        collection(db, "released_tests"),
+        where("active", "==", true),
+      );
+      const unsubscribe = onSnapshot(q, (snapshot) => {
+        const tests: any[] = [];
+        const now = new Date();
+        snapshot.forEach((doc) => {
+          const test: any = { id: doc.id, ...doc.data() };
+          if (test.assignDate && test.assignTime) {
+            const assignDateTime = new Date(
+              `${test.assignDate}T${test.assignTime}`,
+            );
+            const endTime = new Date(
+              assignDateTime.getTime() + (test.duration || 60) * 60000,
+            );
+            if (now <= endTime) {
+              tests.push(test);
+            }
+          } else {
             tests.push(test);
           }
-        } else {
-          tests.push(test);
-        }
+        });
+        setPendingTests(tests);
+      }, (error) => {
+        setPendingTests([]);
       });
-      setPendingTests(tests);
-    }, (error) => {
-      console.error("Released tests snapshot error:", error);
-    });
-    return () => unsubscribe();
+      return () => unsubscribe();
+    } catch (e) {
+      setPendingTests([]);
+    }
   }, [user]);
 
   useEffect(() => {
@@ -343,22 +331,25 @@ export default function StudentDashboard() {
           setBestResumeScore(maxScore);
         }
 
-        const qTests = query(
-          collection(db, "completed_tests"),
-          where("userId", "==", user.uid),
-        );
-        const testsSnapshot = await getDocs(qTests);
-        setCompletedTestsCount(testsSnapshot.size);
-
         let totalQuestionsSolved = 0;
+        try {
+          const qTests = query(
+            collection(db, "completed_tests"),
+            where("userId", "==", user.uid),
+          );
+          const testsSnapshot = await getDocs(qTests);
+          setCompletedTestsCount(testsSnapshot.size);
 
-        // Count questions from tests
-        testsSnapshot.forEach((doc) => {
-          const data = doc.data();
-          if (data.score) {
-            totalQuestionsSolved += data.score;
-          }
-        });
+          // Count questions from tests
+          testsSnapshot.forEach((doc) => {
+            const data = doc.data();
+            if (data.score) {
+              totalQuestionsSolved += data.score;
+            }
+          });
+        } catch (err) {
+          setCompletedTestsCount(0);
+        }
 
         // Count unique successful submissions from DsaWorkspace (LeetCode/Company)
         const qSubmissions = query(
@@ -594,7 +585,6 @@ export default function StudentDashboard() {
     { subject: "Aptitude", current: 82, benchmark: 90 },
     { subject: "Coding", current: Math.min(100, Math.round((problemsSolvedCount / 50) * 100)), benchmark: 85 },
     { subject: "Company Prep", current: 75, benchmark: 95 },
-    { subject: "Roadmaps", current: roadmapProgress, benchmark: 90 },
     { subject: "Resume", current: bestResumeScore || 0, benchmark: 85 },
     { subject: "Tests", current: Math.min(100, completedTestsCount * 15), benchmark: 80 },
     { subject: "Interviews", current: bestInterviewScore || 0, benchmark: 88 },
@@ -640,29 +630,32 @@ export default function StudentDashboard() {
   };
 
   return (
-    <AppLayout activeTab="dashboard">
-      <div className="max-w-7xl mx-auto space-y-4 md:space-y-6 pb-20">
-        <div className="flex justify-between items-start sm:items-center gap-3 bg-[#0d1326] -mx-4 md:-mx-8 -mt-4 md:-mt-8 p-4 md:p-6 border-b border-white/5 mb-4 md:mb-6">
-          <div>
-            <h2 className="text-xl md:text-2xl font-bold mb-0.5">
+    <AppLayout activeTab="dashboard" variant="clay">
+      <div className="max-w-[1440px] mx-auto space-y-5 lg:space-y-6 pb-8">
+        {/* Floating Clay Welcome Header */}
+        <div className="clay-panel rounded-[26px] px-5 py-4 md:px-7 md:py-5 flex justify-between items-center gap-4">
+          <div className="min-w-0">
+            <h2 className="text-xl sm:text-2xl md:text-[28px] font-extrabold text-[#0F172A] tracking-tight leading-tight mb-0.5 truncate">
               Welcome Back,{" "}
               {profile?.displayName?.split(" ")[0] ||
                 profile?.firstName ||
                 "Student"}{" "}
               👋
             </h2>
-            <p className="text-[10px] md:text-xs text-gray-400">
+            <p className="text-xs md:text-sm text-[#4B5578] font-medium">
               Ready to continue your placement journey?
             </p>
           </div>
+
           <div className="relative relative-avatar flex-shrink-0">
             <button
               onClick={() => setShowLogoutPopup(!showLogoutPopup)}
-              className="group flex-shrink-0 focus:outline-none cursor-pointer"
+              className="group flex-shrink-0 focus:outline-none cursor-pointer rounded-full p-0.5 clay-avatar-purple transition-transform hover:scale-105 active:scale-95"
+              aria-label="Account menu"
             >
               <UserAvatar
                 profile={profile}
-                className="w-10 h-10 text-base group-hover:scale-105 group-hover:shadow-[0_0_20px_rgba(99,102,241,0.6)] border-indigo-500/30 hover:border-indigo-500/50 transition-all duration-300"
+                className="w-10 h-10 md:w-11 md:h-11 text-sm md:text-base border-0 bg-transparent text-white font-bold"
               />
             </button>
             <AnimatePresence>
@@ -671,13 +664,13 @@ export default function StudentDashboard() {
                   initial={{ opacity: 0, y: 10, scale: 0.95 }}
                   animate={{ opacity: 1, y: 0, scale: 1 }}
                   exit={{ opacity: 0, y: 10, scale: 0.95 }}
-                  className="absolute right-0 top-14 w-48 bg-[#1E293B] border border-white/10 rounded-xl shadow-xl overflow-hidden z-50"
+                  className="absolute right-0 top-14 w-56 clay-panel rounded-2xl overflow-hidden z-50"
                 >
-                  <div className="p-4 border-b border-white/10">
-                    <p className="text-sm font-medium text-white truncate">
+                  <div className="p-4 border-b border-indigo-100">
+                    <p className="text-sm font-bold text-[#0F172A] truncate">
                       {profile?.displayName || "User"}
                     </p>
-                    <p className="text-xs text-gray-400 truncate">
+                    <p className="text-xs text-[#64748B] truncate">
                       {profile?.email || "email@example.com"}
                     </p>
                   </div>
@@ -687,7 +680,7 @@ export default function StudentDashboard() {
                       logout();
                       navigate("/auth/login");
                     }}
-                    className="w-full flex items-center gap-3 px-4 py-3 text-red-400 hover:bg-white/5 transition-colors text-sm font-medium text-left cursor-pointer"
+                    className="w-full flex items-center gap-3 px-4 py-3 text-rose-600 hover:bg-rose-50 transition-colors text-sm font-semibold text-left cursor-pointer"
                   >
                     <LogOut className="w-4 h-4" /> Sign Out
                   </button>
@@ -697,312 +690,328 @@ export default function StudentDashboard() {
           </div>
         </div>
 
+        {/* Connection Banner (Clay Styled) */}
         {connectionStatus !== "connected" && (
           <motion.div
-            initial={{ opacity: 0, y: -20 }}
+            initial={{ opacity: 0, y: -16 }}
             animate={{ opacity: 1, y: 0 }}
-            className={`p-5 rounded-2xl border backdrop-blur-md flex items-center justify-between gap-6 shadow-lg ${
-              connectionStatus === "offline"
-                ? "bg-amber-500/5 border-amber-500/20 text-amber-200/90 shadow-amber-500/5"
-                : "bg-red-500/5 border-red-500/20 text-red-200/90 shadow-red-500/5"
-            }`}
+            className="clay-panel rounded-[24px] p-4 md:p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4"
           >
-            <div className="flex items-center gap-4">
-              <div className={`p-2.5 rounded-xl ${
-                connectionStatus === "offline" ? "bg-amber-500/10" : "bg-red-500/10"
-              }`}>
+            <div className="flex items-start gap-3.5">
+              <div
+                className={`p-2.5 rounded-2xl shrink-0 ${
+                  connectionStatus === "offline"
+                    ? "clay-card-amber text-[#78350F]"
+                    : "clay-card-coral text-[#881337]"
+                }`}
+              >
                 {connectionStatus === "offline" ? (
-                  <WifiOff className="w-5 h-5 flex-shrink-0" />
+                  <WifiOff className="w-5 h-5" />
                 ) : (
-                  <AlertCircle className="w-5 h-5 flex-shrink-0" />
+                  <AlertCircle className="w-5 h-5" />
                 )}
               </div>
               <div>
-                <p className="text-sm font-semibold tracking-tight">
+                <p className="text-sm font-bold text-[#0F172A]">
                   {connectionStatus === "offline"
                     ? "Connection Interrupted"
                     : "Data Synchronization Failed"}
                 </p>
-                <p className="text-xs opacity-70 mt-1 leading-relaxed max-w-md">
-                  {proxyHint || (connectionStatus === "offline"
-                    ? "We're having trouble reaching the database. Please verify your connection or database setup."
-                    : "An error occurred while fetching your progress data from the server.")
-                  }
+                <p className="text-xs text-[#475569] mt-0.5 leading-relaxed max-w-lg">
+                  {proxyHint ||
+                    (connectionStatus === "offline"
+                      ? "We're having trouble reaching the database. Please verify your connection or database setup."
+                      : "An error occurred while fetching your progress data from the server.")}
                 </p>
                 {proxyHint && (
-                  <a 
-                    href="https://console.firebase.google.com/project/placementorai-dc6dd/firestore"
+                  <a
+                    href={FIREBASE_CONSOLE_URL}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 mt-3 px-3 py-1.5 bg-white/5 hover:bg-white/10 border border-white/10 rounded-full text-[11px] font-medium transition-all"
+                    className="inline-flex items-center gap-1.5 mt-2.5 px-3.5 py-1.5 clay-chip-neutral rounded-full text-xs font-semibold text-[#4338CA] hover:scale-[1.02] transition-transform"
                   >
                     Open Firebase Console
-                    <ArrowRight className="w-3 h-3" />
+                    <ArrowRight className="w-3.5 h-3.5" />
                   </a>
                 )}
               </div>
             </div>
-            <div className="flex flex-col gap-2">
-              <button
-                onClick={() => fetchMastery()}
-                className="flex items-center gap-2 px-5 py-2 rounded-full bg-white/10 hover:bg-white/20 border border-white/10 transition-all text-xs font-semibold whitespace-nowrap active:scale-95"
-              >
-                <RefreshCcw className="w-3.5 h-3.5" />
-                Retry Sync
-              </button>
-            </div>
+            <button
+              onClick={() => fetchMastery()}
+              className="clay-btn-purple text-white flex items-center gap-2 px-5 py-2.5 rounded-full text-xs font-semibold whitespace-nowrap active:scale-95 transition-transform cursor-pointer"
+            >
+              <RefreshCcw className="w-3.5 h-3.5" />
+              Retry Sync
+            </button>
           </motion.div>
         )}
 
-        {/* Test Alert Priority View */}
+        {/* Official Test Alert Priority View (Clay Styled) */}
         {pendingTests.length > 0 && (
           <motion.div
             initial={{ opacity: 0, y: -10 }}
             animate={{ opacity: 1, y: 0 }}
-            className="mb-6"
           >
-            <div className="relative overflow-hidden rounded-xl bg-red-500/10 border border-red-500/30 p-4 md:p-5 flex flex-col md:flex-row md:items-center justify-between shadow-[0_0_20px_rgba(239,68,68,0.15)] gap-4">
-              {/* Blinking gradient background */}
-              <div className="absolute inset-0 bg-gradient-to-r from-red-500/10 to-transparent animate-pulse pointer-events-none"></div>
-
-              <div className="flex items-start gap-3 md:gap-4 z-10 w-full">
-                <div className="relative flex h-8 w-8 md:h-10 md:w-10 shrink-0 items-center justify-center mt-1">
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-75"></span>
-                  <div className="relative bg-red-500 p-2 md:p-2.5 rounded-full shadow-md md:shadow-lg shadow-red-500/50">
-                    <AlertCircle className="w-4 h-4 md:w-5 md:h-5 text-white" />
-                  </div>
+            <div className="clay-card-coral rounded-[26px] p-4 md:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
+              <div className="flex items-start gap-3.5 w-full">
+                <div className="clay-kpi-badge w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 text-[#881337]">
+                  <AlertCircle className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="text-lg md:text-xl font-bold text-red-400 mb-1 flex items-center gap-2">
-                    Official Test Alert{" "}
-                    <span className="text-[10px] md:text-xs px-1.5 py-0.5 md:px-2 md:py-0.5 bg-red-500/20 text-red-300 rounded font-bold uppercase tracking-wider animate-pulse border border-red-500/50">
+                  <h3 className="text-base md:text-lg font-extrabold text-[#4C0519] flex items-center gap-2">
+                    Official Test Alert
+                    <span className="text-[10px] px-2.5 py-0.5 bg-white/55 text-[#881337] rounded-full font-bold uppercase tracking-wider">
                       Live
                     </span>
                   </h3>
-                  <p className="text-xs md:text-sm text-gray-300">
+                  <p className="text-xs md:text-sm text-[#4C0519]/85 font-medium mt-0.5">
                     You have {pendingTests.length} new test
                     {pendingTests.length > 1 ? "s" : ""} assigned by the admin.
-                    Please take them as soon as possible.
+                    Please complete {pendingTests.length > 1 ? "them" : "it"} soon.
                   </p>
                 </div>
               </div>
               <Link
                 to="/tests"
-                className="shrink-0 bg-red-500 hover:bg-red-400 text-white text-xs md:text-sm font-bold px-4 py-2.5 md:px-6 md:py-3 rounded-lg md:rounded-xl transition-transform hover:scale-105 flex items-center justify-center gap-2 shadow-lg shadow-red-500/20 z-10 w-full md:w-auto"
+                className="shrink-0 clay-panel text-[#9F1239] hover:scale-[1.02] active:scale-95 text-xs md:text-sm font-bold px-5 py-3 rounded-full transition-transform flex items-center justify-center gap-2 w-full md:w-auto whitespace-nowrap"
               >
-                Go to Tests Section{" "}
-                <ArrowRight className="w-3.5 h-3.5 md:w-4 md:h-4" />
+                Go to Tests
+                <ArrowRight className="w-4 h-4" />
               </Link>
             </div>
           </motion.div>
         )}
 
-        {/* Stats Grid */}
-        <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3 md:gap-4 lg:gap-6">
+        {/* 6 Vibrant Puffed 3D Clay KPI Cards */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3.5 sm:gap-4 lg:gap-5">
+          {/* 1. Tests Taken (Amber Clay) */}
           <motion.div
-            initial={{ opacity: 0, y: 20 }}
+            initial={{ opacity: 0, y: 18 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: 0.1 }}
-            className="bg-[#111827] border border-white/10 rounded-xl p-3 md:p-4 relative overflow-hidden group hover:-translate-y-1 hover:shadow-lg hover:border-[#6366f1]/50 transition-all duration-300"
+            transition={{ delay: 0.06 }}
+            className="clay-card-amber rounded-[26px] p-4 md:p-5 flex flex-col justify-between min-h-[154px] hover:-translate-y-1 transition-transform duration-200"
           >
-            <div className="flex justify-between items-start mb-1.5 md:mb-2">
-              <div className="text-gray-400 font-medium text-[9px] md:text-[10px] uppercase tracking-wider">
+            <div className="flex justify-between items-start gap-2">
+              <div className="text-[#1E1B18] font-bold text-[10px] md:text-[11px] uppercase tracking-wider leading-snug">
                 Tests Taken
               </div>
-              <div className="w-5 h-5 md:w-6 md:h-6 rounded-md bg-indigo-500/10 flex items-center justify-center">
-                <BrainCircuit className="w-3 h-3 md:w-3.5 md:h-3.5 text-indigo-500" />
+              <div className="w-9 h-9 md:w-10 md:h-10 rounded-2xl clay-kpi-badge flex items-center justify-center shrink-0">
+                <ClipboardList className="w-4.5 h-4.5 text-[#5B21B6]" />
               </div>
             </div>
-            <div className="text-lg md:text-xl font-bold mb-1.5 md:mb-2">
+            <div className="text-2xl md:text-[30px] font-extrabold text-[#0F172A] tabular-nums leading-none my-2">
               {completedTestsCount}
             </div>
-            <div className="text-[9px] md:text-[10px] text-emerald-400 font-medium flex items-center gap-1">
+            <div className="text-[11px] text-[#065F46] font-bold flex items-center gap-1">
               ▲ 12% vs last week
             </div>
           </motion.div>
 
+          {/* 2. Problems Solved (Mint Clay) */}
           <motion.div
-            initial={{ opacity: 0, y: 20 }}
+            initial={{ opacity: 0, y: 18 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: 0.15 }}
-            className="bg-[#111827] border border-white/10 rounded-xl p-3 md:p-4 relative overflow-hidden group hover:-translate-y-1 hover:shadow-lg hover:border-[#22d3ee]/50 transition-all duration-300"
+            transition={{ delay: 0.1 }}
+            className="clay-card-mint rounded-[26px] p-4 md:p-5 flex flex-col justify-between min-h-[154px] hover:-translate-y-1 transition-transform duration-200"
           >
-            <div className="flex justify-between items-start mb-1.5 md:mb-2">
-              <div className="text-gray-400 font-medium text-[9px] md:text-[10px] uppercase tracking-wider">
+            <div className="flex justify-between items-start gap-2">
+              <div className="text-[#062E22] font-bold text-[10px] md:text-[11px] uppercase tracking-wider leading-snug">
                 Problems Solved
               </div>
-              <div className="w-5 h-5 md:w-6 md:h-6 rounded-md bg-cyan-500/10 flex items-center justify-center">
-                <Code className="w-3 h-3 md:w-3.5 md:h-3.5 text-cyan-500" />
+              <div className="w-9 h-9 md:w-10 md:h-10 rounded-2xl clay-kpi-badge flex items-center justify-center shrink-0">
+                <Code className="w-4.5 h-4.5 text-[#065F46]" />
               </div>
             </div>
-            <div className="text-lg md:text-xl font-bold mb-1.5 md:mb-2">
+            <div className="text-2xl md:text-[30px] font-extrabold text-[#0F172A] tabular-nums leading-none my-2">
               {problemsSolvedCount}
             </div>
-            <div className="text-[9px] md:text-[10px] text-emerald-400 font-medium flex items-center gap-1">
+            <div className="text-[11px] text-[#065F46] font-bold flex items-center gap-1">
               ▲ 8% vs last week
             </div>
           </motion.div>
 
+          {/* 3. Resume ATS Score (Coral Clay) */}
           <motion.div
-            initial={{ opacity: 0, y: 20 }}
+            initial={{ opacity: 0, y: 18 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: 0.2 }}
-            className="bg-[#111827] border border-white/10 rounded-xl p-3 md:p-4 relative overflow-hidden group hover:-translate-y-1 hover:shadow-lg hover:border-[#10b981]/50 transition-all duration-300"
+            transition={{ delay: 0.14 }}
+            className="clay-card-coral rounded-[26px] p-4 md:p-5 flex flex-col justify-between min-h-[154px] hover:-translate-y-1 transition-transform duration-200"
           >
-            <div className="flex justify-between items-start mb-1.5 md:mb-2">
-              <div className="text-gray-400 font-medium text-[9px] md:text-[10px] uppercase tracking-wider">
+            <div className="flex justify-between items-start gap-2">
+              <div className="text-[#3B0A16] font-bold text-[10px] md:text-[11px] uppercase tracking-wider leading-snug">
                 Resume ATS Score
               </div>
-              <div className="w-5 h-5 md:w-6 md:h-6 rounded-md bg-emerald-500/10 flex items-center justify-center">
-                <FileText className="w-3 h-3 md:w-3.5 md:h-3.5 text-emerald-500" />
+              <div className="w-9 h-9 md:w-10 md:h-10 rounded-2xl clay-kpi-badge flex items-center justify-center shrink-0">
+                <FileText className="w-4.5 h-4.5 text-[#9F1239]" />
               </div>
             </div>
-            <div className="text-lg md:text-xl font-bold mb-1.5 md:mb-2">
+            <div className="text-2xl md:text-[30px] font-extrabold text-[#0F172A] tabular-nums leading-none my-2">
               {bestResumeScore !== null ? bestResumeScore : "N/A"}
-              <span className="text-[10px] md:text-xs text-gray-500 font-semibold">
+              <span className="text-xs text-[#3B0A16]/70 font-bold">
                 {bestResumeScore !== null ? "/100" : ""}
               </span>
             </div>
-            <div className="text-[9px] md:text-[10px] text-emerald-400 font-medium flex items-center gap-1">
+            <div className="text-[11px] text-[#064E3B] font-bold flex items-center gap-1">
               ▲ 4% vs last week
             </div>
           </motion.div>
 
+          {/* 4. Interview Readiness (Violet Clay) */}
           <motion.div
-            initial={{ opacity: 0, y: 20 }}
+            initial={{ opacity: 0, y: 18 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: 0.25 }}
-            className="bg-[#111827] border border-white/10 rounded-xl p-3 md:p-4 relative overflow-hidden group hover:-translate-y-1 hover:shadow-lg hover:border-[#f59e0b]/50 transition-all duration-300"
+            transition={{ delay: 0.18 }}
+            className="clay-card-violet rounded-[26px] p-4 md:p-5 flex flex-col justify-between min-h-[154px] hover:-translate-y-1 transition-transform duration-200"
           >
-            <div className="flex justify-between items-start mb-1.5 md:mb-2">
-              <div className="text-gray-400 font-medium text-[9px] md:text-[10px] uppercase tracking-wider">
+            <div className="flex justify-between items-start gap-2">
+              <div className="text-[#1E1044] font-bold text-[10px] md:text-[11px] uppercase tracking-wider leading-snug">
                 Interview Readiness
               </div>
-              <div className="w-5 h-5 md:w-6 md:h-6 rounded-md bg-amber-500/10 flex items-center justify-center">
-                <Mic className="w-3 h-3 md:w-3.5 md:h-3.5 text-amber-500" />
+              <div className="w-9 h-9 md:w-10 md:h-10 rounded-2xl clay-kpi-badge flex items-center justify-center shrink-0">
+                <Mic className="w-4.5 h-4.5 text-[#4C1D95]" />
               </div>
             </div>
-            <div className="text-lg md:text-xl font-bold mb-1.5 md:mb-2">
+            <div className="text-2xl md:text-[30px] font-extrabold text-[#0F172A] tabular-nums leading-none my-2">
               {bestInterviewScore !== null ? bestInterviewScore : "N/A"}
-              <span className="text-[10px] md:text-xs text-gray-500 font-semibold">
+              <span className="text-xs text-[#2E1065]/70 font-bold">
                 {bestInterviewScore !== null ? "/100" : ""}
               </span>
             </div>
             <div
-              className="text-[9px] md:text-[10px] text-gray-400 font-medium flex items-center gap-1 line-clamp-1 break-all truncate"
+              className="text-[11px] text-[#2E1065] font-semibold flex items-center gap-1.5 truncate"
               title={interviewInsight}
             >
-              <BrainCircuit className="w-3 h-3 text-indigo-400" />{" "}
-              {interviewInsight}
+              <Sparkles className="w-3.5 h-3.5 text-[#5B21B6] shrink-0" />
+              <span className="truncate">{interviewInsight}</span>
             </div>
           </motion.div>
 
+          {/* 5. Placement Readiness (Sky Clay) */}
           <motion.div
-            initial={{ opacity: 0, y: 20 }}
+            initial={{ opacity: 0, y: 18 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: 0.3 }}
-            className="bg-[#111827] border border-white/10 rounded-xl p-3 md:p-4 relative overflow-hidden group hover:-translate-y-1 hover:shadow-lg hover:border-[#8b5cf6]/50 transition-all duration-300"
+            transition={{ delay: 0.22 }}
+            className="clay-card-sky rounded-[26px] p-4 md:p-5 flex flex-col justify-between min-h-[154px] hover:-translate-y-1 transition-transform duration-200"
           >
-            <div className="flex justify-between items-start mb-1.5 md:mb-2">
-              <div className="text-gray-400 font-medium text-[9px] md:text-[10px] uppercase tracking-wider">
+            <div className="flex justify-between items-start gap-2">
+              <div className="text-[#0A2540] font-bold text-[10px] md:text-[11px] uppercase tracking-wider leading-snug">
                 Placement Readiness
               </div>
-              <div className="w-5 h-5 md:w-6 md:h-6 rounded-md bg-purple-500/10 flex items-center justify-center">
-                <Target className="w-3 h-3 md:w-3.5 md:h-3.5 text-purple-500" />
+              <div className="w-9 h-9 md:w-10 md:h-10 rounded-2xl clay-kpi-badge flex items-center justify-center shrink-0">
+                <Target className="w-4.5 h-4.5 text-[#1E3A8A]" />
               </div>
             </div>
-            <div className="text-lg md:text-xl font-bold mb-1.5 md:mb-2">
+            <div className="text-2xl md:text-[30px] font-extrabold text-[#0F172A] tabular-nums leading-none my-2">
               76
-              <span className="text-[10px] md:text-xs text-gray-500 font-semibold">
-                %
-              </span>
+              <span className="text-lg font-bold text-[#0F172A]">%</span>
             </div>
-            <div className="text-[9px] md:text-[10px] text-emerald-400 font-medium flex items-center gap-1">
+            <div className="text-[11px] text-[#064E3B] font-bold flex items-center gap-1">
               ▲ 5% vs last week
             </div>
           </motion.div>
 
+          {/* 6. Platform Rank (Orchid Clay) */}
           <motion.div
-            initial={{ opacity: 0, y: 20 }}
+            initial={{ opacity: 0, y: 18 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: 0.35 }}
-            className="bg-[#111827] border border-white/10 rounded-xl p-3 md:p-4 relative overflow-hidden group hover:-translate-y-1 hover:shadow-lg hover:border-[#3b82f6]/50 transition-all duration-300"
+            transition={{ delay: 0.26 }}
+            className="clay-card-orchid rounded-[26px] p-4 md:p-5 flex flex-col justify-between min-h-[154px] hover:-translate-y-1 transition-transform duration-200"
           >
-            <div className="flex justify-between items-start mb-1.5 md:mb-2">
-              <div className="text-gray-400 font-medium text-[9px] md:text-[10px] uppercase tracking-wider">
+            <div className="flex justify-between items-start gap-2">
+              <div className="text-[#231047] font-bold text-[10px] md:text-[11px] uppercase tracking-wider leading-snug">
                 Platform Rank
               </div>
-              <div className="w-5 h-5 md:w-6 md:h-6 rounded-md bg-blue-500/10 flex items-center justify-center">
-                <Trophy className="w-3 h-3 md:w-3.5 md:h-3.5 text-blue-400" />
+              <div className="w-9 h-9 md:w-10 md:h-10 rounded-2xl clay-kpi-badge flex items-center justify-center shrink-0">
+                <Trophy className="w-4.5 h-4.5 text-[#5B21B6]" />
               </div>
             </div>
-            <div className="text-lg md:text-xl font-bold mb-1.5 md:mb-2">
-              {isRankLoading ? (
-                <span className="animate-pulse text-gray-500">...</span>
-              ) : (
-                platformRank
-              )}
+            <div className="mt-1">
+              <div className="text-2xl md:text-[26px] font-extrabold text-[#0F172A] tabular-nums leading-tight">
+                {isRankLoading ? (
+                  <span className="animate-pulse text-[#4C1D95]/50">...</span>
+                ) : (
+                  platformRank
+                )}
+              </div>
+              <div className="text-[11px] text-[#3B0764]/80 font-medium mt-0.5">
+                {isRankLoading ? "Analyzing..." : rankPercentile}
+              </div>
             </div>
-            <div className="text-[9px] md:text-[10px] text-gray-500 font-medium flex flex-col gap-1">
-              <span>{isRankLoading ? "Analyzing..." : rankPercentile}</span>
-              <span className="text-[8px] md:text-[9px] text-indigo-400 mt-1.5 pt-1.5 border-t border-white/5 line-clamp-2">
+            <div className="mt-2 rounded-2xl bg-white/45 backdrop-blur-sm px-2.5 py-1.5 border border-white/60 shadow-[inset_2px_2px_5px_rgba(255,255,255,0.8)]">
+              <p className="text-[10px] leading-snug text-[#4C1D95] font-semibold line-clamp-2">
                 {isRankLoading ? "Calculating standing..." : rankInsight}
-              </span>
+              </p>
             </div>
           </motion.div>
         </div>
 
-        {/* AI Recommendation */}
+        {/* AI Recommendation Clay Panel */}
         <motion.div
-          initial={{ opacity: 0, y: 20 }}
+          initial={{ opacity: 0, y: 18 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ delay: 0.4 }}
-          className="bg-[#111827] border border-white/10 rounded-xl md:rounded-2xl p-4 md:p-6 hover:-translate-y-1 hover:shadow-lg transition-all duration-300"
+          transition={{ delay: 0.3 }}
+          className="clay-panel rounded-[28px] p-5 md:p-6 transition-transform duration-200"
         >
-          <div className="flex justify-between items-center mb-4 md:mb-6">
-            <h3 className="text-base md:text-lg font-bold flex items-center gap-2">
-              🤖 AI Recommendation
-            </h3>
-            <span className="text-[10px] md:text-xs text-gray-400">
+          <div className="flex flex-wrap justify-between items-center gap-3 mb-5">
+            <div className="flex items-center gap-3">
+              <div className="w-9 h-9 rounded-2xl clay-icon-btn flex items-center justify-center text-[#4F46E5] shrink-0">
+                <Bot className="w-5 h-5" />
+              </div>
+              <h3 className="text-lg md:text-xl font-extrabold text-[#0F172A] tracking-tight">
+                AI Recommendation
+              </h3>
+            </div>
+            <span className="clay-chip-neutral px-3.5 py-1.5 rounded-full text-xs font-semibold text-[#334155]">
               Updated weekly
             </span>
           </div>
 
-          <div className="grid md:grid-cols-3 gap-4 md:gap-6">
-            <div>
-              <h4 className="flex items-center gap-2 text-rose-400 font-medium text-xs md:text-sm mb-2 md:mb-3">
-                <div className="w-2 h-2 md:w-2.5 md:h-2.5 rounded-full bg-rose-400"></div>{" "}
+          <div className="grid md:grid-cols-3 gap-5 md:gap-0 md:divide-x md:divide-indigo-200/70">
+            <div className="md:pr-6">
+              <h4 className="flex items-center gap-2 text-[#BE123C] font-bold text-sm mb-3">
+                <span className="w-2.5 h-2.5 rounded-full bg-[#F43F5E] shadow-sm shadow-rose-400" />
                 Weak Areas
               </h4>
-              <div className="flex flex-wrap gap-1.5 md:gap-2">
+              <div className="flex flex-wrap gap-2">
                 {dynamicRecommendations.weak.map((area, idx) => (
-                  <span key={idx} className="px-2 py-0.5 md:px-3 md:py-1 bg-rose-500/10 border border-rose-500/20 text-rose-400 rounded-md md:rounded-full text-[10px] md:text-xs">
+                  <span
+                    key={idx}
+                    className="clay-chip-rose px-3.5 py-1.5 rounded-full text-xs font-bold text-[#9F1239]"
+                  >
                     {area}
                   </span>
                 ))}
               </div>
             </div>
-            <div>
-              <h4 className="flex items-center gap-2 text-emerald-400 font-medium text-xs md:text-sm mb-2 md:mb-3">
-                <div className="w-2 h-2 md:w-2.5 md:h-2.5 rounded-full bg-emerald-400"></div>{" "}
+
+            <div className="md:px-6">
+              <h4 className="flex items-center gap-2 text-[#047857] font-bold text-sm mb-3">
+                <span className="w-2.5 h-2.5 rounded-full bg-[#10B981] shadow-sm shadow-emerald-400" />
                 Strong Areas
               </h4>
-              <div className="flex flex-wrap gap-1.5 md:gap-2">
+              <div className="flex flex-wrap gap-2">
                 {dynamicRecommendations.strong.map((area, idx) => (
-                  <span key={idx} className="px-2 py-0.5 md:px-3 md:py-1 bg-emerald-500/5 border border-emerald-500/10 text-emerald-400 rounded-md md:rounded-full text-[10px] md:text-xs">
+                  <span
+                    key={idx}
+                    className="clay-chip-mint px-3.5 py-1.5 rounded-full text-xs font-bold text-[#065F46]"
+                  >
                     {area}
                   </span>
                 ))}
               </div>
             </div>
-            <div>
-              <h4 className="flex items-center gap-2 text-cyan-400 font-medium text-xs md:text-sm mb-2 md:mb-3">
-                <div className="w-2 h-2 md:w-2.5 md:h-2.5 rounded-full bg-cyan-400"></div>{" "}
+
+            <div className="md:pl-6">
+              <h4 className="flex items-center gap-2 text-[#1D4ED8] font-bold text-sm mb-3">
+                <span className="w-2.5 h-2.5 rounded-full bg-[#0EA5E9] shadow-sm shadow-sky-400" />
                 Best-Fit Companies
               </h4>
-              <div className="flex flex-wrap gap-1.5 md:gap-2">
+              <div className="flex flex-wrap gap-2">
                 {dynamicRecommendations.companies.map((company, idx) => (
-                  <span key={idx} className="px-2 py-0.5 md:px-3 md:py-1 bg-cyan-500/10 border border-cyan-500/20 text-cyan-400 rounded-md md:rounded-full text-[10px] md:text-xs">
+                  <span
+                    key={idx}
+                    className="clay-chip-sky px-3.5 py-1.5 rounded-full text-xs font-bold text-[#1E40AF] tabular-nums"
+                  >
                     {company.name} • {company.match}%
                   </span>
                 ))}
@@ -1012,102 +1021,132 @@ export default function StudentDashboard() {
         </motion.div>
 
         {/* Charts Row */}
-        <div className="grid lg:grid-cols-2 gap-4 md:gap-6 mt-4 md:mt-6">
+        <div className="grid lg:grid-cols-2 gap-5 lg:gap-6">
+          {/* Comprehensive Skill Radar Clay Card */}
           <motion.div
-            initial={{ opacity: 0, y: 20 }}
+            initial={{ opacity: 0, y: 18 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: 0.5 }}
-            className="bg-[#111827] border border-white/10 rounded-xl md:rounded-2xl p-4 md:p-6 hover:-translate-y-1 hover:shadow-lg transition-all duration-300"
+            transition={{ delay: 0.36 }}
+            className="clay-panel rounded-[28px] p-5 md:p-6"
           >
-            <div className="flex justify-between items-center mb-6">
-              <h3 className="text-base md:text-lg font-bold">Comprehensive Skill Radar</h3>
-              <div className="px-2 py-1 bg-indigo-500/10 rounded border border-indigo-500/20">
-                <span className="text-[10px] text-indigo-400 font-bold uppercase tracking-widest">Live Analysis</span>
+            <div className="flex flex-wrap justify-between items-center gap-3 mb-5">
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-2xl clay-icon-btn flex items-center justify-center text-[#4F46E5] shrink-0">
+                  <Target className="w-5 h-5" />
+                </div>
+                <h3 className="text-lg md:text-xl font-extrabold text-[#0F172A] tracking-tight">
+                  Comprehensive Skill Radar
+                </h3>
+              </div>
+              <div className="clay-btn-purple px-3.5 py-1.5 rounded-full inline-flex items-center gap-1.5 text-white">
+                <Activity className="w-3.5 h-3.5" />
+                <span className="text-[11px] font-bold uppercase tracking-wider">
+                  Live Analysis
+                </span>
               </div>
             </div>
-            <div className="h-64">
+
+            <div className="h-72">
               <ResponsiveContainer width="100%" height="100%">
-                <RadarChart cx="50%" cy="50%" outerRadius="80%" data={radarData}>
-                  <PolarGrid stroke="#1f2937" />
-                  <PolarAngleAxis 
-                    dataKey="subject" 
-                    tick={{ fill: '#9ca3af', fontSize: 10, fontWeight: 500 }} 
+                <RadarChart cx="50%" cy="50%" outerRadius="78%" data={radarData}>
+                  <PolarGrid stroke="#CBD5E1" strokeWidth={1} />
+                  <PolarAngleAxis
+                    dataKey="subject"
+                    tick={{ fill: "#1E293B", fontSize: 12, fontWeight: 600 }}
                   />
                   <Radar
                     name="Benchmark"
                     dataKey="benchmark"
-                    stroke="#374151"
-                    fill="#374151"
-                    fillOpacity={0.1}
+                    stroke="#94A3B8"
+                    strokeWidth={1.5}
+                    fill="#CBD5E1"
+                    fillOpacity={0.18}
                   />
                   <Radar
                     name="Your Score"
                     dataKey="current"
-                    stroke="#6366f1"
-                    fill="#6366f1"
-                    fillOpacity={0.5}
+                    stroke="#7C3AED"
+                    strokeWidth={2.5}
+                    fill="#8B5CF6"
+                    fillOpacity={0.42}
+                    dot={{ r: 4, fill: "#FFFFFF", stroke: "#7C3AED", strokeWidth: 2 }}
                   />
-                  <Tooltip 
-                    contentStyle={{ 
-                      backgroundColor: '#0d1326', 
-                      borderColor: '#1e293b', 
-                      borderRadius: '12px',
-                      fontSize: '12px'
-                    }} 
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: "rgba(255, 255, 255, 0.96)",
+                      borderColor: "#E0E7FF",
+                      borderRadius: "16px",
+                      fontSize: "12px",
+                      color: "#0F172A",
+                      boxShadow: "0 12px 24px -6px rgba(99, 102, 241, 0.25)",
+                    }}
                   />
                 </RadarChart>
               </ResponsiveContainer>
             </div>
           </motion.div>
 
+          {/* Performance Analytics Clay Card */}
           <motion.div
-            initial={{ opacity: 0, y: 20 }}
+            initial={{ opacity: 0, y: 18 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: 0.6 }}
-            className="bg-[#111827] border border-white/10 rounded-xl md:rounded-2xl p-4 md:p-6 hover:-translate-y-1 hover:shadow-lg transition-all duration-300"
+            transition={{ delay: 0.42 }}
+            className="clay-panel rounded-[28px] p-5 md:p-6 flex flex-col justify-between"
           >
-            <div className="flex justify-between items-start mb-4">
-              <div>
-                <h3 className="text-base md:text-lg font-bold">
-                  Performance Analytics
-                </h3>
-                <p className="text-[10px] text-gray-500 mt-0.5">
-                  Analyzing Aptitude, Coding, Resume, Tests & Interviews
-                </p>
+            <div className="flex flex-wrap justify-between items-start gap-3 mb-4">
+              <div className="flex items-start gap-3">
+                <div className="w-9 h-9 rounded-2xl clay-icon-btn flex items-center justify-center text-[#4F46E5] shrink-0 mt-0.5">
+                  <BarChart3 className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-lg md:text-xl font-extrabold text-[#0F172A] tracking-tight">
+                    Performance Analytics
+                  </h3>
+                  <p className="text-xs text-[#64748B] font-medium mt-0.5">
+                    Analyzing Aptitude, Coding, Resume, Tests &amp; Interviews
+                  </p>
+                </div>
               </div>
-              <div className="flex items-center gap-3">
+              <div className="clay-chip-neutral px-3 py-1.5 rounded-full flex items-center gap-3">
                 <div className="flex items-center gap-1.5">
-                  <div className="w-2 h-2 rounded-full bg-indigo-500"></div>
-                  <span className="text-[9px] text-gray-400 uppercase font-bold">Your Score</span>
+                  <span className="w-2.5 h-2.5 rounded-full bg-[#7C3AED]" />
+                  <span className="text-[10px] text-[#1E293B] uppercase font-bold tracking-wide">
+                    Your Score
+                  </span>
                 </div>
                 <div className="flex items-center gap-1.5">
-                  <div className="w-2 h-2 rounded-full bg-gray-700"></div>
-                  <span className="text-[9px] text-gray-400 uppercase font-bold">Benchmark</span>
+                  <span className="w-2.5 h-2.5 rounded-full bg-[#94A3B8]" />
+                  <span className="text-[10px] text-[#64748B] uppercase font-bold tracking-wide">
+                    Benchmark
+                  </span>
                 </div>
               </div>
             </div>
-            <div className="h-64">
+
+            <div className="h-60">
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart
                   data={weeklyPerformance}
-                  margin={{ top: 5, right: 30, left: 0, bottom: 5 }}
+                  margin={{ top: 8, right: 20, left: -12, bottom: 5 }}
                 >
                   <CartesianGrid
                     strokeDasharray="3 3"
-                    stroke="#1f2937"
+                    stroke="#E2E8F0"
                     vertical={false}
                   />
                   <XAxis
                     dataKey="day"
-                    stroke="#6b7280"
-                    fontSize={10}
+                    stroke="#475569"
+                    fontSize={11}
+                    fontWeight={600}
                     tickLine={false}
                     axisLine={false}
-                    dy={10}
+                    dy={8}
                   />
                   <YAxis
-                    stroke="#6b7280"
-                    fontSize={10}
+                    stroke="#64748B"
+                    fontSize={11}
+                    fontWeight={500}
                     tickLine={false}
                     axisLine={false}
                     domain={[0, 100]}
@@ -1115,18 +1154,19 @@ export default function StudentDashboard() {
                   />
                   <Tooltip
                     contentStyle={{
-                      backgroundColor: "#0d1326",
-                      borderColor: "#1e293b",
-                      borderRadius: "12px",
+                      backgroundColor: "rgba(255, 255, 255, 0.96)",
+                      borderColor: "#E0E7FF",
+                      borderRadius: "16px",
                       fontSize: "12px",
-                      boxShadow: "0 10px 15px -3px rgba(0, 0, 0, 0.5)"
+                      color: "#0F172A",
+                      boxShadow: "0 12px 24px -6px rgba(99, 102, 241, 0.25)",
                     }}
-                    itemStyle={{ padding: "2px 0", color: "#fff" }}
+                    itemStyle={{ padding: "2px 0", fontWeight: 600 }}
                   />
                   <Line
                     type="monotone"
                     dataKey="benchmark"
-                    stroke="#374151"
+                    stroke="#94A3B8"
                     strokeWidth={2}
                     strokeDasharray="5 5"
                     dot={false}
@@ -1135,50 +1175,58 @@ export default function StudentDashboard() {
                   <Line
                     type="monotone"
                     dataKey="Overall"
-                    stroke="#6366f1"
-                    strokeWidth={3}
-                    dot={{ fill: "#6366f1", strokeWidth: 2, r: 4, stroke: "#111827" }}
-                    activeDot={{ r: 6, strokeWidth: 0 }}
+                    stroke="#7C3AED"
+                    strokeWidth={3.5}
+                    dot={{ fill: "#FFFFFF", strokeWidth: 2.5, r: 4.5, stroke: "#7C3AED" }}
+                    activeDot={{ r: 6.5, fill: "#7C3AED", stroke: "#FFFFFF", strokeWidth: 2 }}
                   />
-                  <Line type="monotone" dataKey="Coding" stroke="#10b981" strokeWidth={1} dot={false} strokeDasharray="5 5" />
-                  <Line type="monotone" dataKey="Aptitude" stroke="#f59e0b" strokeWidth={1} dot={false} strokeDasharray="5 5" />
-                  <Line type="monotone" dataKey="Companies" stroke="#ec4899" strokeWidth={1} dot={false} strokeDasharray="5 5" />
-                  <Line type="monotone" dataKey="Roadmaps" stroke="#8b5cf6" strokeWidth={1} dot={false} strokeDasharray="5 5" />
-                  <Line type="monotone" dataKey="Tests" stroke="#ef4444" strokeWidth={1} dot={false} strokeDasharray="5 5" />
-                  <Line type="monotone" dataKey="Resume" stroke="#06b6d4" strokeWidth={1} dot={false} strokeDasharray="5 5" />
-                  <Line type="monotone" dataKey="Interviews" stroke="#64748b" strokeWidth={1} dot={false} strokeDasharray="5 5" />
+                  <Line type="monotone" dataKey="Coding" stroke="#10B981" strokeWidth={1.5} dot={false} strokeDasharray="5 5" />
+                  <Line type="monotone" dataKey="Aptitude" stroke="#F59E0B" strokeWidth={1.5} dot={false} strokeDasharray="5 5" />
+                  <Line type="monotone" dataKey="Companies" stroke="#EC4899" strokeWidth={1.5} dot={false} strokeDasharray="5 5" />
+                  <Line type="monotone" dataKey="Tests" stroke="#EF4444" strokeWidth={1.5} dot={false} strokeDasharray="5 5" />
+                  <Line type="monotone" dataKey="Resume" stroke="#06B6D4" strokeWidth={1.5} dot={false} strokeDasharray="5 5" />
+                  <Line type="monotone" dataKey="Interviews" stroke="#64748B" strokeWidth={1.5} dot={false} strokeDasharray="5 5" />
                 </LineChart>
               </ResponsiveContainer>
             </div>
-            <div className="mt-4 grid grid-cols-4 gap-2 pt-4 border-t border-white/5">
+
+            <div className="mt-4 grid grid-cols-4 gap-2 pt-4 border-t border-indigo-100">
               <div className="text-center">
-                <p className="text-[8px] text-gray-500 uppercase font-bold mb-1">LeetCode</p>
-                <p className="text-xs font-bold text-white">{problemsSolvedCount}</p>
+                <p className="text-[10px] text-[#64748B] uppercase font-bold mb-0.5">LeetCode</p>
+                <p className="text-sm font-extrabold text-[#0F172A] tabular-nums">{problemsSolvedCount}</p>
               </div>
-              <div className="text-center border-l border-white/5">
-                <p className="text-[8px] text-gray-500 uppercase font-bold mb-1">Roadmaps</p>
-                <p className="text-xs font-bold text-white">{roadmapProgress}%</p>
+              <div className="text-center border-l border-indigo-100">
+                <p className="text-[10px] text-[#64748B] uppercase font-bold mb-0.5">Interviews</p>
+                <p className="text-sm font-extrabold text-[#0F172A] tabular-nums">{bestInterviewScore || 0}%</p>
               </div>
-              <div className="text-center border-l border-white/5">
-                <p className="text-[8px] text-gray-500 uppercase font-bold mb-1">Tests</p>
-                <p className="text-xs font-bold text-white">{completedTestsCount}</p>
+              <div className="text-center border-l border-indigo-100">
+                <p className="text-[10px] text-[#64748B] uppercase font-bold mb-0.5">Tests</p>
+                <p className="text-sm font-extrabold text-[#0F172A] tabular-nums">{completedTestsCount}</p>
               </div>
-              <div className="text-center border-l border-white/5">
-                <p className="text-[8px] text-gray-500 uppercase font-bold mb-1">Aptitude</p>
-                <p className="text-xs font-bold text-white">80%</p>
+              <div className="text-center border-l border-indigo-100">
+                <p className="text-[10px] text-[#64748B] uppercase font-bold mb-0.5">Aptitude</p>
+                <p className="text-sm font-extrabold text-[#0F172A] tabular-nums">80%</p>
               </div>
             </div>
           </motion.div>
         </div>
 
-        {/* LeetCode Topic Mastery */}
+        {/* LeetCode Topic Mastery Clay Card */}
         <motion.div
-          initial={{ opacity: 0, y: 20 }}
+          initial={{ opacity: 0, y: 18 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ delay: 0.7 }}
-          className="bg-[#111827] border border-white/10 rounded-3xl p-6 hover:-translate-y-1 hover:shadow-lg transition-all duration-300"
+          transition={{ delay: 0.48 }}
+          className="clay-panel rounded-[28px] p-5 md:p-6"
         >
-          <h3 className="text-xl font-bold mb-6">LeetCode Topic Mastery</h3>
+          <div className="flex items-center gap-3 mb-5">
+            <div className="w-9 h-9 rounded-2xl clay-icon-btn flex items-center justify-center text-[#4F46E5] shrink-0">
+              <Code className="w-5 h-5" />
+            </div>
+            <h3 className="text-lg md:text-xl font-extrabold text-[#0F172A] tracking-tight">
+              LeetCode Topic Mastery
+            </h3>
+          </div>
+
           <div
             style={{ height: `${Math.max(300, barData.length * 40)}px` }}
             className="min-h-[300px]"
@@ -1187,11 +1235,11 @@ export default function StudentDashboard() {
               <BarChart
                 layout="vertical"
                 data={barData}
-                margin={{ top: 5, right: 30, left: 60, bottom: 5 }}
+                margin={{ top: 5, right: 24, left: 48, bottom: 5 }}
               >
                 <CartesianGrid
                   strokeDasharray="3 3"
-                  stroke="#1f2937"
+                  stroke="#E2E8F0"
                   horizontal={true}
                   vertical={false}
                 />
@@ -1199,21 +1247,24 @@ export default function StudentDashboard() {
                 <YAxis
                   dataKey="name"
                   type="category"
-                  stroke="#9ca3af"
+                  stroke="#334155"
                   fontSize={12}
+                  fontWeight={600}
                   tickLine={false}
-                  axisLine={true}
+                  axisLine={false}
                 />
                 <Tooltip
-                  cursor={{ fill: "#1f2937", opacity: 0.4 }}
+                  cursor={{ fill: "#EEF2FF", opacity: 0.7 }}
                   contentStyle={{
-                    backgroundColor: "#111827",
-                    borderColor: "#374151",
-                    borderRadius: "8px",
+                    backgroundColor: "rgba(255, 255, 255, 0.96)",
+                    borderColor: "#E0E7FF",
+                    borderRadius: "14px",
+                    color: "#0F172A",
+                    boxShadow: "0 12px 24px -6px rgba(99, 102, 241, 0.22)",
                   }}
                   formatter={(value: number) => [`${value}%`, "Mastery"]}
                 />
-                <Bar dataKey="value" barSize={20} radius={[0, 4, 4, 0]}>
+                <Bar dataKey="value" barSize={20} radius={[0, 10, 10, 0]}>
                   {barData.map((entry, index) => (
                     <Cell key={`cell-${index}`} fill={entry.fill} />
                   ))}
@@ -1223,26 +1274,26 @@ export default function StudentDashboard() {
           </div>
 
           {/* Dashboard Insights */}
-          <div className="mt-8 pt-6 border-t border-white/10 grid grid-cols-1 md:grid-cols-2 gap-6">
-            <div>
-              <h4 className="flex items-center gap-2 text-emerald-400 font-medium mb-2">
-                <div className="w-2.5 h-2.5 rounded-full bg-emerald-400"></div>{" "}
+          <div className="mt-6 pt-5 border-t border-indigo-100 grid grid-cols-1 md:grid-cols-2 gap-5">
+            <div className="clay-chip-mint rounded-2xl p-4">
+              <h4 className="flex items-center gap-2 text-[#047857] font-bold text-xs uppercase tracking-wider mb-1">
+                <span className="w-2.5 h-2.5 rounded-full bg-[#10B981]" />
                 Strongest Topic
               </h4>
-              <p className="text-white font-bold">{strongestTopic}</p>
+              <p className="text-[#0F172A] font-extrabold text-sm md:text-base">{strongestTopic}</p>
             </div>
-            <div>
-              <h4 className="flex items-center gap-2 text-rose-400 font-medium mb-2">
-                <div className="w-2.5 h-2.5 rounded-full bg-rose-400"></div>{" "}
+            <div className="clay-chip-rose rounded-2xl p-4">
+              <h4 className="flex items-center gap-2 text-[#BE123C] font-bold text-xs uppercase tracking-wider mb-1">
+                <span className="w-2.5 h-2.5 rounded-full bg-[#F43F5E]" />
                 Weakest Topic
               </h4>
-              <p className="text-white font-bold">{weakestTopic}</p>
+              <p className="text-[#0F172A] font-extrabold text-sm md:text-base">{weakestTopic}</p>
             </div>
-            <div className="md:col-span-2">
-              <h4 className="flex items-center gap-2 text-indigo-400 font-medium mb-2">
+            <div className="md:col-span-2 clay-chip-neutral rounded-2xl p-4">
+              <h4 className="flex items-center gap-2 text-[#4F46E5] font-bold text-xs uppercase tracking-wider mb-1.5">
                 <BrainCircuit className="w-4 h-4" /> AI Recommendation
               </h4>
-              <p className="text-gray-300 italic text-sm">
+              <p className="text-[#334155] font-medium text-sm leading-relaxed">
                 {getAIRecommendation()}
               </p>
             </div>

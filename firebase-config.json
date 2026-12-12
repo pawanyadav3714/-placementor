@@ -1,10 +1,10 @@
 {
-  "apiKey": "AIzaSyDQRXHvzRSNJJE9EYyjmYPcr9Kog2cUjjQ",
-  "authDomain": "placementorai-dc6dd.firebaseapp.com",
-  "databaseURL": "https://placementorai-dc6dd-default-rtdb.firebaseio.com",
-  "projectId": "placementorai-dc6dd",
-  "storageBucket": "placementorai-dc6dd.firebasestorage.app",
-  "messagingSenderId": "713735987048",
-  "appId": "1:713735987048:web:81650001f517cefbb5c0dd",
-  "measurementId": "G-Y5L4SS3XVE"
+  "apiKey": "AIzaSyAPvWm_nq1rpc-9-bgIiKey7txMisXPt1E",
+  "authDomain": "v-martcanteen.firebaseapp.com",
+  "databaseURL": "https://v-martcanteen-default-rtdb.firebaseio.com",
+  "projectId": "v-martcanteen",
+  "storageBucket": "v-martcanteen.firebasestorage.app",
+  "messagingSenderId": "452208982421",
+  "appId": "1:452208982421:web:f2231cbba5f341b7675e9c",
+  "measurementId": "G-ZDGM9J680H"
 }

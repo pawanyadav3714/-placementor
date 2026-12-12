@@ -1,4 +1,4 @@
-# Firestore Security Specification (`placementorai-dc6dd`)
+# Firestore Security Specification (`v-martcanteen`)
 
 ## 1. Data Invariants
 1. **Identity Ownership**: Every user profile (`/users/{userId}`) and subcollection (`/analytics`, `/solved_problems`, `/submissions`, `/interviews`) belongs strictly to `request.auth.uid == userId`.

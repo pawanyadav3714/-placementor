@@ -161,9 +161,11 @@ app.use(
   express.static(path.resolve("node_modules/monaco-editor/min/vs"), { maxAge: "7d" })
 );
 
-// Logging middleware
+// Logging middleware (API requests only)
 app.use((req, res, next) => {
-  console.log(`[Server] ${new Date().toISOString()} - ${req.method} ${req.url}`);
+  if (req.url.startsWith("/api/")) {
+    console.log(`[Server] ${new Date().toISOString()} - ${req.method} ${req.url}`);
+  }
   next();
 });
 

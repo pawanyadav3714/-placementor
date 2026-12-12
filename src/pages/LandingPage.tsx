@@ -49,7 +49,30 @@ export default function LandingPage() {
 
   const dashboardPath = profile?.role === 'admin' ? '/dashboard/admin' : '/dashboard/student';
 
+  const userUid = user?.uid ?? null;
+
   useEffect(() => {
+    const fallbackUsers = [
+      { displayName: 'Alex Rivera', email: 'alex.rivera@example.com' },
+      { displayName: 'Siddharth Nair', email: 'siddharth.n@google.com' },
+      { displayName: 'Maya Chen', email: 'maya.c@amazon.com' },
+      { displayName: 'Jordan Taylor', email: 'jordan.t@meta.com' },
+      { displayName: 'Elena Rostova', email: 'elena.r@apple.com' },
+      { displayName: 'Chen Wei', email: 'chen.w@netflix.com' },
+      { displayName: 'Priya Sharma', email: 'priya.s@microsoft.com' },
+      { displayName: 'Lucas Gomes', email: 'lucas.g@uber.com' },
+      { displayName: 'Aria Vance', email: 'aria.v@anthropic.com' },
+      { displayName: 'Marcus Wright', email: 'marcus.w@openai.com' },
+    ];
+
+    if (!userUid) {
+      setRecentUsers(fallbackUsers);
+      setTotalStudents(20);
+      setUpcomingTests([]);
+      setExpiredTests([]);
+      return;
+    }
+
     const usersRef = collection(db, 'users');
 
     const unsubscribeCount = onSnapshot(
@@ -57,8 +80,7 @@ export default function LandingPage() {
       (snap) => {
         setTotalStudents(snap.size);
       },
-      (err) => {
-        console.warn('Using fallback count for total students:', err);
+      () => {
         setTotalStudents(20);
       }
     );
@@ -71,45 +93,12 @@ export default function LandingPage() {
         if (docs.length > 0) {
           setRecentUsers(docs);
         } else {
-          setRecentUsers([
-            { displayName: 'Alex Rivera', email: 'alex.rivera@example.com' },
-            { displayName: 'Siddharth Nair', email: 'siddharth.n@google.com' },
-            { displayName: 'Maya Chen', email: 'maya.c@amazon.com' },
-            { displayName: 'Jordan Taylor', email: 'jordan.t@meta.com' },
-            { displayName: 'Elena Rostova', email: 'elena.r@apple.com' },
-            { displayName: 'Chen Wei', email: 'chen.w@netflix.com' },
-            { displayName: 'Priya Sharma', email: 'priya.s@microsoft.com' },
-            { displayName: 'Lucas Gomes', email: 'lucas.g@uber.com' },
-            { displayName: 'Aria Vance', email: 'aria.v@anthropic.com' },
-            { displayName: 'Marcus Wright', email: 'marcus.w@openai.com' },
-            { displayName: 'Zara Khan', email: 'zara.k@tesla.com' },
-            { displayName: 'Kenji Sato', email: 'kenji.s@sony.com' },
-            { displayName: 'Sofia Rossi', email: 'sofia.r@ferrari.com' },
-            { displayName: 'Liam Wilson', email: 'liam.w@stripe.com' },
-            { displayName: 'Emma Brown', email: 'emma.b@airbnb.com' },
-            { displayName: 'Noah Davis', email: 'noah.d@spotify.com' },
-            { displayName: 'Olivia Martinez', email: 'olivia.m@nike.com' },
-            { displayName: 'William Taylor', email: 'will.t@adidas.com' },
-            { displayName: 'James Anderson', email: 'james.a@samsung.com' },
-            { displayName: 'Sophia White', email: 'sophia.w@nvidia.com' },
-          ]);
+          setRecentUsers(fallbackUsers);
           setTotalStudents(20);
         }
       },
-      (err) => {
-        console.warn('Using fallback avatars due to read restrictions:', err);
-        setRecentUsers([
-          { displayName: 'Alex Rivera', email: 'alex.rivera@example.com' },
-          { displayName: 'Siddharth Nair', email: 'siddharth.n@google.com' },
-          { displayName: 'Maya Chen', email: 'maya.c@amazon.com' },
-          { displayName: 'Jordan Taylor', email: 'jordan.t@meta.com' },
-          { displayName: 'Elena Rostova', email: 'elena.r@apple.com' },
-          { displayName: 'Chen Wei', email: 'chen.w@netflix.com' },
-          { displayName: 'Priya Sharma', email: 'priya.s@microsoft.com' },
-          { displayName: 'Lucas Gomes', email: 'lucas.g@uber.com' },
-          { displayName: 'Aria Vance', email: 'aria.v@anthropic.com' },
-          { displayName: 'Marcus Wright', email: 'marcus.w@openai.com' },
-        ]);
+      () => {
+        setRecentUsers(fallbackUsers);
         setTotalStudents(20);
       }
     );
@@ -138,8 +127,7 @@ export default function LandingPage() {
         setUpcomingTests(upcoming);
         setExpiredTests(expired);
       },
-      (err) => {
-        console.warn('Using fallback tests due to read restrictions:', err);
+      () => {
         setUpcomingTests([]);
         setExpiredTests([]);
       }
@@ -150,7 +138,7 @@ export default function LandingPage() {
       unsubscribeUsers();
       unsubscribeTests();
     };
-  }, []);
+  }, [userUid]);
 
   useEffect(() => {
     const fetchQuotas = async () => {
